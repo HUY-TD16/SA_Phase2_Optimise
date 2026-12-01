@@ -6,10 +6,14 @@ import com.example.cinema.modules.booking.business.BookingStatus;
 import com.example.cinema.modules.booking.business.SeatAlreadyBookedException;
 import com.example.cinema.modules.booking.business.bookingSeat;
 
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 class FakeBookingRepository implements BookingRepository {
@@ -97,9 +101,21 @@ class FakeBookingRepository implements BookingRepository {
     }
 
     @Override
-    public java.util.List<UUID> findBookedSeatIds(UUID showtimeId) {
+    public List<UUID> findBookedSeatIds(UUID showtimeId) {
         return activeBookingBySeat.keySet().stream().filter(key -> key.showtimeId.equals(showtimeId))
                 .map(key -> key.seatId).toList();
+    }
+
+    @Override
+    public List<UUID> findBookedSeatIds(UUID showtimeId, Collection<UUID> seatIds) {
+        if (seatIds == null || seatIds.isEmpty()) {
+            return List.of();
+        }
+        Set<UUID> targets = new HashSet<>(seatIds);
+        return activeBookingBySeat.keySet().stream()
+                .filter(key -> key.showtimeId.equals(showtimeId) && targets.contains(key.seatId))
+                .map(key -> key.seatId)
+                .toList();
     }
 
     int getBookingCount() {

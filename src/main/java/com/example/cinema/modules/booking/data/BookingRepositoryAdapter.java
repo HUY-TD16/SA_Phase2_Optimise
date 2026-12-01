@@ -6,6 +6,7 @@ import com.example.cinema.modules.booking.business.BookingStatus;
 import com.example.cinema.modules.booking.business.SeatAlreadyBookedException;
 import com.example.cinema.modules.booking.business.bookingSeat;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -138,6 +139,14 @@ class BookingRepositoryAdapter implements BookingRepository {
     @Override
     public List<UUID> findBookedSeatIds(UUID showtimeId) {
         return bookingSeatJpaRepository.findBookedSeatIds(showtimeId);
+    }
+
+    @Override
+    public List<UUID> findBookedSeatIds(UUID showtimeId, Collection<UUID> seatIds) {
+        if (seatIds == null || seatIds.isEmpty()) {
+            return List.of();
+        }
+        return bookingSeatJpaRepository.findActiveBookedSeatIdsIn(showtimeId, seatIds);
     }
 
     private Booking toBooking(BookingEntity entity) {

@@ -12,11 +12,14 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 class BookingRepositoryAdapterTest {
 
@@ -66,5 +69,26 @@ class BookingRepositoryAdapterTest {
                 () -> adapter.save(booking)
         );
         assertSame(unrelated, thrown);
+    }
+
+    @Test
+    void findBookedSeatIdsInDelegatesToBatchQueryAndShortCircuitsEmptyInput() {
+        BookingJpaRepository bookingJpaRepository = mock(BookingJpaRepository.class);
+        BookingSeatJpaRepository bookingSeatJpaRepository = mock(BookingSeatJpaRepository.class);
+        BookingRepositoryAdapter adapter = new BookingRepositoryAdapter(bookingJpaRepository, bookingSeatJpaRepository);
+
+        UUID showtimeId = UUID.randomUUID();
+        UUID seatA = UUID.randomUUID();
+        UUID seatB = UUID.randomUUID();
+        List<UUID> requested = List.of(seatA, seatB);
+
+        assertEquals(List.of(), adapter.findBookedSeatIds(showtimeId, List.of()));
+        verifyNoInteractions(bookingSeatJpaRepository);
+
+        when(bookingSeatJpaRepository.findActiveBookedSeatIdsIn(showtimeId, requested))
+                .thenReturn(List.of(seatB));
+
+        assertEquals(List.of(seatB), adapter.findBookedSeatIds(showtimeId, requested));
+        verify(bookingSeatJpaRepository).findActiveBookedSeatIdsIn(showtimeId, requested);
     }
 }

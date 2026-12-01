@@ -1,6 +1,7 @@
 package com.example.cinema.modules.booking.data;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -12,6 +13,14 @@ interface BookingSeatJpaRepository extends JpaRepository<BookingSeatEntity, UUID
     @Query("select s.seatId from BookingSeatEntity s where s.showtimeId = :showtimeId and s.releasedAt is null")
     List<UUID> findBookedSeatIds(UUID showtimeId);
 
+    @Query("""
+            select s.seatId from BookingSeatEntity s
+            where s.showtimeId = :showtimeId
+              and s.seatId in :seatIds
+              and s.releasedAt is null
+            """)
+    List<UUID> findActiveBookedSeatIdsIn(UUID showtimeId, Collection<UUID> seatIds);
+
     List<BookingSeatEntity> findAllByBookingId(UUID bookingId);
 
     boolean existsByShowtimeIdAndSeatIdAndReleasedAtIsNull(UUID showtimeId, UUID seatId);
@@ -22,3 +31,4 @@ interface BookingSeatJpaRepository extends JpaRepository<BookingSeatEntity, UUID
 
     void deleteAllByBookingId(UUID bookingId);
 }
+
