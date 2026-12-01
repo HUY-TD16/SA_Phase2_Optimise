@@ -74,6 +74,9 @@ class ReadPathQueryCountIntegrationTest {
     @Autowired
     private SpringDataMovieRepository movieRepository;
 
+    @Autowired
+    private org.springframework.cache.CacheManager cacheManager;
+
     @Test
     void v12PartialIndexesExistInPostgreSql() {
         List<String> indexes = jdbcTemplate.queryForList(
@@ -150,6 +153,8 @@ class ReadPathQueryCountIntegrationTest {
                 now,
                 now));
 
+        cacheManager.getCacheNames().forEach(name -> cacheManager.getCache(name).clear());
+
         Statistics stats = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
         stats.setStatisticsEnabled(true);
 
@@ -165,10 +170,22 @@ class ReadPathQueryCountIntegrationTest {
                 .andExpect(jsonPath("$.pagination.size").value(10))
                 .andExpect(jsonPath("$.pagination.totalElements").value(org.hamcrest.Matchers.greaterThanOrEqualTo(12)));
         assertThat(stats.getPrepareStatementCount())
-                .as("GET /api/v1/admin/auditoriums must use O(1) batched queries (page + count + IN seats)")
+                .as("Cold GET /api/v1/admin/auditoriums must use O(1) batched queries (page + count + IN seats)")
                 .isLessThanOrEqualTo(3);
 
-        // 2. Showtimes by movie & UTC date: exactly 1 SQL query
+        // Warm L1 hit for auditoriums -> 0 SQL queries
+        stats.clear();
+        mockMvc.perform(get("/api/v1/admin/auditoriums")
+                        .param("page", "0")
+                        .param("size", "10")
+                        .with(user("admin").roles("ADMIN")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(10));
+        assertThat(stats.getPrepareStatementCount())
+                .as("Warm L1 GET /api/v1/admin/auditoriums must hit 0 SQL queries")
+                .isZero();
+
+        // 2. Showtimes by movie & UTC date: 1 SQL query cold, 0 SQL queries warm
         stats.clear();
         mockMvc.perform(get("/api/v1/showtimes")
                         .param("movieId", movieId.toString())
@@ -176,19 +193,37 @@ class ReadPathQueryCountIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1));
         assertThat(stats.getPrepareStatementCount())
-                .as("GET /api/v1/showtimes must execute 1 SQL query")
+                .as("Cold GET /api/v1/showtimes must execute 1 SQL query")
                 .isEqualTo(1);
 
-        // 3. Seat availability: O(1) lean queries (auditoriumId + seat snapshots + booked seat IDs)
+        stats.clear();
+        mockMvc.perform(get("/api/v1/showtimes")
+                        .param("movieId", movieId.toString())
+                        .param("date", "2030-11-02"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1));
+        assertThat(stats.getPrepareStatementCount())
+                .as("Warm L1 GET /api/v1/showtimes must hit 0 SQL queries")
+                .isZero();
+
+        // 3. Seat availability: 3 SQL queries cold, 1 SQL query warm (only booked seats, layout cached in L1)
         stats.clear();
         mockMvc.perform(get("/api/v1/showtimes/{id}/seats", showtimeId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(5));
         assertThat(stats.getPrepareStatementCount())
-                .as("GET /api/v1/showtimes/{id}/seats must execute 3 O(1) queries")
+                .as("Cold GET /api/v1/showtimes/{id}/seats must execute 3 O(1) queries")
                 .isEqualTo(3);
 
-        // 4. Movie listing with status filter: O(1) (page + optional count <= 2)
+        stats.clear();
+        mockMvc.perform(get("/api/v1/showtimes/{id}/seats", showtimeId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(5));
+        assertThat(stats.getPrepareStatementCount())
+                .as("Warm L1 GET /api/v1/showtimes/{id}/seats must only query booked seat IDs (1 SQL query)")
+                .isEqualTo(1);
+
+        // 4. Movie listing with status filter: <= 2 SQL queries cold, 0 SQL queries warm
         stats.clear();
         mockMvc.perform(get("/api/v1/movies")
                         .param("page", "1")
@@ -196,7 +231,17 @@ class ReadPathQueryCountIntegrationTest {
                         .param("status", "NOW_SHOWING"))
                 .andExpect(status().isOk());
         assertThat(stats.getPrepareStatementCount())
-                .as("GET /api/v1/movies must execute at most 2 SQL queries")
+                .as("Cold GET /api/v1/movies must execute at most 2 SQL queries")
                 .isLessThanOrEqualTo(2);
+
+        stats.clear();
+        mockMvc.perform(get("/api/v1/movies")
+                        .param("page", "1")
+                        .param("pageSize", "20")
+                        .param("status", "NOW_SHOWING"))
+                .andExpect(status().isOk());
+        assertThat(stats.getPrepareStatementCount())
+                .as("Warm L1 GET /api/v1/movies must hit 0 SQL queries")
+                .isZero();
     }
 }

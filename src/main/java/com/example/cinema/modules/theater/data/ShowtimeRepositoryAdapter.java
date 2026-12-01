@@ -1,5 +1,6 @@
 package com.example.cinema.modules.theater.data;
 
+import com.example.cinema.cache.CacheNames;
 import com.example.cinema.modules.theater.business.Showtime;
 import com.example.cinema.modules.theater.business.ShowtimeRepository;
 import com.example.cinema.modules.theater.business.ShowtimeStatus;
@@ -9,6 +10,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Repository;
 import org.springframework.dao.DataIntegrityViolationException;
 
@@ -40,6 +42,12 @@ class ShowtimeRepositoryAdapter implements ShowtimeRepository {
     }
 
     @Override
+    @Cacheable(
+            cacheNames = CacheNames.SHOWTIME_AUDITORIUM,
+            key = "#showtimeId",
+            condition = "#showtimeId != null",
+            sync = true
+    )
     public Optional<UUID> findAuditoriumIdById(UUID showtimeId) {
         return showtimeRepository.findAuditoriumIdById(showtimeId);
     }

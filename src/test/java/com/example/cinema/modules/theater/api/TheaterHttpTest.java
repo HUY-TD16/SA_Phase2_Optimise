@@ -46,6 +46,7 @@ class TheaterHttpTest {
     private static final UUID ROOM = UUID.randomUUID();
     private static final UUID SEAT = UUID.randomUUID();
     @Autowired MockMvc mvc;
+    @Autowired org.springframework.cache.CacheManager cacheManager;
     @MockitoBean(name = "userRepositoryAdapter") UserRepository users;
     @MockitoBean(name = "auditoriumRepositoryAdapter") AuditoriumRepository auditoriums;
     @MockitoBean(name = "seatRepositoryAdapter") SeatRepository seats;
@@ -61,6 +62,7 @@ class TheaterHttpTest {
 
     @BeforeEach
     void setUp() {
+        cacheManager.getCacheNames().forEach(name -> cacheManager.getCache(name).clear());
         var room = new Auditorium(ROOM, "Room", AuditoriumStatus.ACTIVE, null, NOW, NOW);
         when(auditoriums.findByIdForUpdate(ROOM)).thenReturn(Optional.of(room));
         when(auditoriums.findActive()).thenReturn(List.of(room));

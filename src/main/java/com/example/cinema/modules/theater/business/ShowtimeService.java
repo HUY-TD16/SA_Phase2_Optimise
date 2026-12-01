@@ -1,5 +1,6 @@
 package com.example.cinema.modules.theater.business;
 
+import com.example.cinema.cache.CacheNames;
 import com.example.cinema.modules.movie.business.MovieModuleApi;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.SeatKind;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.SeatSnapshot;
@@ -11,6 +12,9 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
+import org.springframework.cache.annotation.Caching;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Propagation;
 
@@ -52,6 +56,10 @@ public class ShowtimeService implements ShowtimeModuleApi {
     }
 
     @Transactional
+    @Caching(evict = {
+            @CacheEvict(cacheNames = CacheNames.SHOWTIMES_BY_MOVIE_DATE, allEntries = true),
+            @CacheEvict(cacheNames = CacheNames.SHOWTIME_AUDITORIUM, key = "#result.id()")
+    })
     public Showtime create(CreateShowtimeCommand command) {
         MovieModuleApi.MovieSnapshot movie = movieModuleApi
                 .findMovieForScheduling(command.movieId())
@@ -88,6 +96,7 @@ public class ShowtimeService implements ShowtimeModuleApi {
     }
 
     @Transactional(readOnly = true)
+    @Cacheable(cacheNames = CacheNames.SHOWTIME_DETAIL, key = "#showtimeId", condition = "#showtimeId != null", sync = true)
     public Showtime findById(UUID showtimeId) {
         return showtimeRepository.findById(showtimeId)
                 .orElseThrow(() -> new ShowtimeNotFoundException(showtimeId));
@@ -99,11 +108,21 @@ public class ShowtimeService implements ShowtimeModuleApi {
     }
 
     @Transactional(readOnly = true)
+    @Cacheable(
+            cacheNames = CacheNames.SHOWTIMES_BY_MOVIE_DATE,
+            key = "#movieId + ':' + #from.toEpochMilli() + ':' + #to.toEpochMilli()",
+            condition = "#movieId != null and #from != null and #to != null",
+            sync = true
+    )
     public List<Showtime> findScheduledByMovieIdAndStartsAtBetween(UUID movieId, Instant from, Instant to) {
         return showtimeRepository.findScheduledByMovieIdAndStartsAtBetween(movieId, from, to);
     }
 
     @Transactional
+    @Caching(evict = {
+            @CacheEvict(cacheNames = CacheNames.SHOWTIMES_BY_MOVIE_DATE, allEntries = true),
+            @CacheEvict(cacheNames = CacheNames.SHOWTIME_DETAIL, key = "#showtimeId", condition = "#showtimeId != null")
+    })
     public void cancel(UUID showtimeId) {
         Showtime showtime = showtimeRepository.findByIdForUpdate(showtimeId)
                 .orElseThrow(() -> new ShowtimeNotFoundException(showtimeId));
