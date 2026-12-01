@@ -84,6 +84,8 @@ class BookingServiceTest {
         assertEquals(new BigDecimal("120000.00"), booking.getSeats().get(1).getPrice());
         assertEquals(new BigDecimal("220000.00"), booking.getTotalAmount());
         assertEquals(1, bookingRepository.getBookingCount());
+        assertEquals(1, bookingRepository.getBatchBookedSeatLookupCount());
+        assertEquals(0, bookingRepository.getSingleSeatExistsLookupCount());
     }
 
     @Test

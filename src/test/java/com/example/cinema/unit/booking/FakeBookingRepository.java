@@ -20,6 +20,8 @@ class FakeBookingRepository implements BookingRepository {
 
     private final Map<UUID, Booking> bookingsById = new HashMap<>();
     private final Map<SeatKey, UUID> activeBookingBySeat = new HashMap<>();
+    private int batchBookedSeatLookupCount;
+    private int singleSeatExistsLookupCount;
 
     @Override
     public Booking save(Booking booking) {
@@ -77,6 +79,7 @@ class FakeBookingRepository implements BookingRepository {
 
     @Override
     public boolean existsByShowtimeIdAndSeatId(UUID showtimeId, UUID seatId) {
+        singleSeatExistsLookupCount++;
         return activeBookingBySeat.containsKey(new SeatKey(showtimeId, seatId));
     }
 
@@ -108,6 +111,7 @@ class FakeBookingRepository implements BookingRepository {
 
     @Override
     public List<UUID> findBookedSeatIds(UUID showtimeId, Collection<UUID> seatIds) {
+        batchBookedSeatLookupCount++;
         if (seatIds == null || seatIds.isEmpty()) {
             return List.of();
         }
@@ -120,6 +124,14 @@ class FakeBookingRepository implements BookingRepository {
 
     int getBookingCount() {
         return bookingsById.size();
+    }
+
+    int getBatchBookedSeatLookupCount() {
+        return batchBookedSeatLookupCount;
+    }
+
+    int getSingleSeatExistsLookupCount() {
+        return singleSeatExistsLookupCount;
     }
 
     private void removeActiveSeats(Booking booking) {

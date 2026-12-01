@@ -69,10 +69,8 @@ public class BookingService {
     }
 
     private void validateSeatAvailable(List<UUID> seatIds, UUID showtimeId) {
-        for (UUID seatId : seatIds) {
-            if (bookingRepository.existsByShowtimeIdAndSeatId(showtimeId, seatId)) {
-                throw new SeatAlreadyBookedException("Seat has already been booked");
-            }
+        if (!bookingRepository.findBookedSeatIds(showtimeId, seatIds).isEmpty()) {
+            throw new SeatAlreadyBookedException("Seat has already been booked");
         }
     }
 
