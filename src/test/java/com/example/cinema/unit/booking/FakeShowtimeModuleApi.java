@@ -13,6 +13,9 @@ class FakeShowtimeModuleApi implements ShowtimeModuleApi {
 
     private ShowtimeSnapshot showtimeSnapshot;
     private List<SeatSnapshot> seats = List.of();
+    private int fullSnapshotCallCount;
+    private int metadataCallCount;
+    private int lockMetadataCallCount;
 
     void setShowtimeSnapshot(ShowtimeSnapshot showtimeSnapshot) {
         this.showtimeSnapshot = showtimeSnapshot;
@@ -24,6 +27,7 @@ class FakeShowtimeModuleApi implements ShowtimeModuleApi {
 
     @Override
     public ShowtimeSnapshot getShowtimeSnapshot(UUID showtimeId) {
+        fullSnapshotCallCount++;
         if (showtimeSnapshot == null || !showtimeId.equals(showtimeSnapshot.showtimeId())) {
             return null;
         }
@@ -35,6 +39,7 @@ class FakeShowtimeModuleApi implements ShowtimeModuleApi {
 
     @Override
     public ShowtimeMetadata getShowtimeMetadata(UUID showtimeId) {
+        metadataCallCount++;
         if (showtimeSnapshot == null || !showtimeId.equals(showtimeSnapshot.showtimeId())) {
             return null;
         }
@@ -54,7 +59,17 @@ class FakeShowtimeModuleApi implements ShowtimeModuleApi {
 
     @Override
     public ShowtimeMetadata lockShowtimeMetadataForBooking(UUID showtimeId) {
-        return getShowtimeMetadata(showtimeId);
+        lockMetadataCallCount++;
+        if (showtimeSnapshot == null || !showtimeId.equals(showtimeSnapshot.showtimeId())) {
+            return null;
+        }
+        return new ShowtimeMetadata(
+                showtimeSnapshot.showtimeId(),
+                showtimeSnapshot.auditoriumId(),
+                showtimeSnapshot.startsAt(),
+                showtimeSnapshot.basePrice(),
+                showtimeSnapshot.status()
+        );
     }
 
     @Override
@@ -65,5 +80,17 @@ class FakeShowtimeModuleApi implements ShowtimeModuleApi {
     @Override
     public Optional<ShowtimeSnapshot> findShowtime(UUID showtimeId) {
         return Optional.ofNullable(getShowtimeSnapshot(showtimeId));
+    }
+
+    int getFullSnapshotCallCount() {
+        return fullSnapshotCallCount;
+    }
+
+    int getMetadataCallCount() {
+        return metadataCallCount;
+    }
+
+    int getLockMetadataCallCount() {
+        return lockMetadataCallCount;
     }
 }

@@ -7,14 +7,17 @@ Contract này là public business API nội bộ. Nguồn chuẩn là `ShowtimeM
 ```java
 ShowtimeSnapshot getShowtimeSnapshot(UUID showtimeId);
 Optional<ShowtimeSnapshot> findShowtime(UUID showtimeId);
+ShowtimeMetadata getShowtimeMetadata(UUID showtimeId);
 ShowtimeSnapshot lockShowtimeForBooking(UUID showtimeId);
+ShowtimeMetadata lockShowtimeMetadataForBooking(UUID showtimeId);
 List<SeatSnapshot> getSeatSnapshots(List<UUID> seatIds);
 ```
 
-- `ShowtimeSnapshot(showtimeId, auditoriumId, startsAt, basePrice, status, seats)` chứa toàn bộ sơ đồ ghế vật lý. Trạng thái: `ShowtimeState.SCHEDULED`, `CANCELLED`, `FINISHED`.
+- `ShowtimeSnapshot(showtimeId, auditoriumId, startsAt, basePrice, status, seats)` chứa toàn bộ sơ đồ ghế vật lý (dùng cho truy vấn sơ đồ ghế công khai). Trạng thái: `ShowtimeState.SCHEDULED`, `CANCELLED`, `FINISHED`.
+- `ShowtimeMetadata(showtimeId, auditoriumId, startsAt, basePrice, status)` chỉ chứa metadata suất chiếu nhẹ (không tải danh sách 150–300 ghế của phòng), dùng cho luồng đặt vé (`lockShowtimeMetadataForBooking`) và kiểm tra điều kiện hủy vé (`getShowtimeMetadata`).
 - `SeatSnapshot(seatId, auditoriumId, rowLabel, seatNumber, type)` có loại `SeatKind.STANDARD` hoặc `VIP` và ID phòng để Booking đối chiếu.
 - Các record bất biến; danh sách ghế được sao chép bằng `List.copyOf`. Không trả entity JPA hay repository.
-- Suất không tồn tại: `getShowtimeSnapshot`/`lockShowtimeForBooking` trả `null`; `findShowtime` trả `Optional.empty()`. Các endpoint `GET /api/v1/showtimes/{id}` và `GET /api/v1/showtimes/{id}/seats` trả `404 SHOWTIME_NOT_FOUND`.
+- Suất không tồn tại: `getShowtimeSnapshot`/`getShowtimeMetadata`/`lockShowtimeForBooking`/`lockShowtimeMetadataForBooking` trả `null`; `findShowtime` trả `Optional.empty()`. Các endpoint `GET /api/v1/showtimes/{id}` và `GET /api/v1/showtimes/{id}/seats` trả `404 SHOWTIME_NOT_FOUND`.
 - `getSeatSnapshots` chỉ trả ghế tồn tại trong tập ID yêu cầu, mỗi ghế một lần, không cam kết thứ tự. ID không tồn tại bị bỏ qua. Booking kiểm tra đủ ID, không thừa/trùng và cùng phòng; thiếu ghế phải từ chối toàn bộ booking.
 - Snapshot không chứa trạng thái đặt ghế: Theater cung cấp sơ đồ, Booking sở hữu ghế đã đặt.
 
@@ -23,13 +26,13 @@ List<SeatSnapshot> getSeatSnapshots(List<UUID> seatIds);
 `BookingService.createBooking` chạy trong một transaction:
 
 1. Kiểm tra người đặt, ID suất, 1–8 ghế, ID null/trùng.
-2. Gọi `lockShowtimeForBooking`: khóa ghi hàng suất đến hết transaction. Method yêu cầu transaction đang hoạt động (`MANDATORY`).
-3. Gọi `getSeatSnapshots`; kiểm tra suất `SCHEDULED`, chưa bắt đầu và giá dương.
-4. Đối chiếu tập ID, `SeatSnapshot.auditoriumId` và sơ đồ suất.
-5. Kiểm tra ghế đã đặt; tính giá STANDARD = basePrice, VIP = basePrice × 1.20, scale 2/HALF_UP; lưu booking cùng ghế.
-6. Commit và giải phóng khóa. Unique constraint ghế tại database tiếp tục bảo vệ đặt trùng.
+2. Gọi `lockShowtimeMetadataForBooking`: khóa hàng suất đến hết transaction và trả về `ShowtimeMetadata` nhẹ (không tải toàn bộ ghế phòng chiếu). Method yêu cầu transaction đang hoạt động (`MANDATORY`).
+3. Gọi `getSeatSnapshots` đúng 1 lần cho tập ghế yêu cầu; kiểm tra suất `SCHEDULED`, chưa bắt đầu và giá dương.
+4. Đối chiếu tập ID và `SeatSnapshot.auditoriumId` khớp với `ShowtimeMetadata.auditoriumId`.
+5. Kiểm tra ghế đã đặt bằng 1 truy vấn tập hợp (`findBookedSeatIds(showtimeId, seatIds)`); tính giá STANDARD = basePrice, VIP = basePrice × 1.20, scale 2/HALF_UP; lưu booking cùng ghế.
+6. Commit và giải phóng khóa. Partial unique index `uq_active_booking_seat` tại database tiếp tục bảo vệ đặt trùng.
 
-`getShowtimeSnapshot` và `findShowtime` dành cho truy vấn chỉ đọc, không thay thế method khóa khi tạo booking.
+`getShowtimeSnapshot`, `getShowtimeMetadata` và `findShowtime` dành cho truy vấn chỉ đọc, không thay thế method khóa khi tạo booking.
 
 ## 3. Hủy suất, không có phụ thuộc vòng
 

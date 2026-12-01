@@ -10,10 +10,21 @@ import com.example.cinema.modules.booking.business.SeatAlreadyBookedException;
 import com.example.cinema.modules.booking.business.bookingSeat;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.SeatKind;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.SeatSnapshot;
+import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeMetadata;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeSnapshot;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeState;
+import com.example.cinema.modules.theater.business.AuditoriumRepository;
+import com.example.cinema.modules.theater.business.Seat;
+import com.example.cinema.modules.theater.business.SeatRepository;
+import com.example.cinema.modules.theater.business.SeatType;
+import com.example.cinema.modules.theater.business.Showtime;
+import com.example.cinema.modules.theater.business.ShowtimeRepository;
+import com.example.cinema.modules.theater.business.ShowtimeService;
+import com.example.cinema.modules.theater.business.ShowtimeStatus;
+import com.example.cinema.modules.movie.business.MovieModuleApi;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -86,6 +97,8 @@ class BookingServiceTest {
         assertEquals(1, bookingRepository.getBookingCount());
         assertEquals(1, bookingRepository.getBatchBookedSeatLookupCount());
         assertEquals(0, bookingRepository.getSingleSeatExistsLookupCount());
+        assertEquals(1, theaterApi.getLockMetadataCallCount());
+        assertEquals(0, theaterApi.getFullSnapshotCallCount());
     }
 
     @Test
@@ -312,5 +325,67 @@ class BookingServiceTest {
         assertEquals(false, seats.get(1).booked());
         assertThrows(com.example.cinema.modules.theater.business.ShowtimeNotFoundException.class,
                 () -> bookingService.getSeatAvailability(UUID.randomUUID()));
+    }
+
+    @Test
+    void createAndCancelBookingDoNotLoadAuditoriumSeatLayoutFromTheater() {
+        ShowtimeRepository showtimeRepository = Mockito.mock(ShowtimeRepository.class);
+        SeatRepository seatRepository = Mockito.mock(SeatRepository.class);
+        ShowtimeService realTheaterService = new ShowtimeService(
+                showtimeRepository,
+                Mockito.mock(AuditoriumRepository.class),
+                seatRepository,
+                Mockito.mock(MovieModuleApi.class),
+                Clock.fixed(NOW, ZoneOffset.UTC)
+        );
+        Showtime scheduledShowtime = new Showtime(
+                showtimeId,
+                UUID.randomUUID(),
+                auditoriumId,
+                NOW.plusSeconds(3_600),
+                NOW.plusSeconds(10_800),
+                new BigDecimal("100000.00"),
+                ShowtimeStatus.SCHEDULED,
+                NOW,
+                NOW
+        );
+        Mockito.when(showtimeRepository.findByIdForUpdate(showtimeId))
+                .thenReturn(java.util.Optional.of(scheduledShowtime));
+        Mockito.when(showtimeRepository.findById(showtimeId))
+                .thenReturn(java.util.Optional.of(scheduledShowtime));
+        Mockito.when(seatRepository.findByIds(List.of(standardSeatId, vipSeatId)))
+                .thenReturn(List.of(
+                        new Seat(standardSeatId, auditoriumId, "A", 1, SeatType.STANDARD),
+                        new Seat(vipSeatId, auditoriumId, "A", 2, SeatType.VIP)
+                ));
+
+        BookingService wiredBookingService = new BookingService(
+                bookingRepository,
+                realTheaterService,
+                Clock.fixed(NOW, ZoneOffset.UTC)
+        );
+
+        Booking booking = wiredBookingService.createBooking(
+                userId,
+                showtimeId,
+                List.of(standardSeatId, vipSeatId)
+        );
+        wiredBookingService.cancelBooking(userId, booking.getBookingId());
+
+        Mockito.verify(seatRepository, Mockito.never()).findByAuditoriumId(Mockito.any());
+        Mockito.verify(seatRepository, Mockito.times(1)).findByIds(List.of(standardSeatId, vipSeatId));
+        assertEquals(1, bookingRepository.getBatchBookedSeatLookupCount());
+        assertEquals(0, bookingRepository.getSingleSeatExistsLookupCount());
+    }
+
+    @Test
+    void showtimeMetadataRejectsNegativeBasePrice() {
+        assertThrows(IllegalArgumentException.class, () -> new ShowtimeMetadata(
+                showtimeId,
+                auditoriumId,
+                NOW.plusSeconds(3_600),
+                new BigDecimal("-0.01"),
+                ShowtimeState.SCHEDULED
+        ));
     }
 }
