@@ -26,6 +26,36 @@ public interface ShowtimeModuleApi {
     ShowtimeSnapshot lockShowtimeForBooking(UUID showtimeId);
 
     /**
+     * Returns showtime metadata without loading the auditorium's physical seat layout.
+     * Returns {@code null} when the showtime does not exist.
+     */
+    default ShowtimeMetadata getShowtimeMetadata(UUID showtimeId) {
+        ShowtimeSnapshot snapshot = getShowtimeSnapshot(showtimeId);
+        return snapshot == null ? null : new ShowtimeMetadata(
+                snapshot.showtimeId(),
+                snapshot.auditoriumId(),
+                snapshot.startsAt(),
+                snapshot.basePrice(),
+                snapshot.status()
+        );
+    }
+
+    /**
+     * Locks the showtime until the caller's transaction completes, then returns
+     * its lightweight metadata without loading the auditorium's seat layout.
+     */
+    default ShowtimeMetadata lockShowtimeMetadataForBooking(UUID showtimeId) {
+        ShowtimeSnapshot snapshot = lockShowtimeForBooking(showtimeId);
+        return snapshot == null ? null : new ShowtimeMetadata(
+                snapshot.showtimeId(),
+                snapshot.auditoriumId(),
+                snapshot.startsAt(),
+                snapshot.basePrice(),
+                snapshot.status()
+        );
+    }
+
+    /**
      * Returns the existing seats whose IDs were requested by Booking.
      * The returned list may be shorter than {@code seatIds} when an ID is unknown.
      */
@@ -39,6 +69,29 @@ public interface ShowtimeModuleApi {
      */
     default Optional<ShowtimeSnapshot> findShowtime(UUID showtimeId) {
         return Optional.ofNullable(getShowtimeSnapshot(showtimeId));
+    }
+
+    /**
+     * Immutable showtime metadata required by booking write/cancel rules without seat layout.
+     */
+    record ShowtimeMetadata(
+            UUID showtimeId,
+            UUID auditoriumId,
+            Instant startsAt,
+            BigDecimal basePrice,
+            ShowtimeState status
+    ) {
+
+        public ShowtimeMetadata {
+            Objects.requireNonNull(showtimeId, "showtimeId must not be null");
+            Objects.requireNonNull(auditoriumId, "auditoriumId must not be null");
+            Objects.requireNonNull(startsAt, "startsAt must not be null");
+            Objects.requireNonNull(basePrice, "basePrice must not be null");
+            Objects.requireNonNull(status, "status must not be null");
+            if (basePrice.signum() < 0) {
+                throw new IllegalArgumentException("basePrice must not be negative");
+            }
+        }
     }
 
     /**

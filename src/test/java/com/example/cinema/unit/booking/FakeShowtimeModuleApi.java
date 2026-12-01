@@ -2,6 +2,7 @@ package com.example.cinema.unit.booking;
 
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.SeatSnapshot;
+import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeMetadata;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeSnapshot;
 
 import java.util.List;
@@ -33,8 +34,27 @@ class FakeShowtimeModuleApi implements ShowtimeModuleApi {
     }
 
     @Override
+    public ShowtimeMetadata getShowtimeMetadata(UUID showtimeId) {
+        if (showtimeSnapshot == null || !showtimeId.equals(showtimeSnapshot.showtimeId())) {
+            return null;
+        }
+        return new ShowtimeMetadata(
+                showtimeSnapshot.showtimeId(),
+                showtimeSnapshot.auditoriumId(),
+                showtimeSnapshot.startsAt(),
+                showtimeSnapshot.basePrice(),
+                showtimeSnapshot.status()
+        );
+    }
+
+    @Override
     public ShowtimeSnapshot lockShowtimeForBooking(UUID showtimeId) {
         return getShowtimeSnapshot(showtimeId);
+    }
+
+    @Override
+    public ShowtimeMetadata lockShowtimeMetadataForBooking(UUID showtimeId) {
+        return getShowtimeMetadata(showtimeId);
     }
 
     @Override

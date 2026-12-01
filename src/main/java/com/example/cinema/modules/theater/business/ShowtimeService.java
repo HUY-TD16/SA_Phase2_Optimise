@@ -3,6 +3,7 @@ package com.example.cinema.modules.theater.business;
 import com.example.cinema.modules.movie.business.MovieModuleApi;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.SeatKind;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.SeatSnapshot;
+import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeMetadata;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeSnapshot;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeState;
 import java.time.Clock;
@@ -126,9 +127,26 @@ public class ShowtimeService implements ShowtimeModuleApi {
     }
 
     @Override
+    public ShowtimeMetadata getShowtimeMetadata(UUID showtimeId) {
+        if (showtimeId == null) {
+            return null;
+        }
+        return showtimeRepository.findById(showtimeId).map(this::toMetadata).orElse(null);
+    }
+
+    @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public ShowtimeSnapshot lockShowtimeForBooking(UUID showtimeId) {
         return showtimeRepository.findByIdForUpdate(showtimeId).map(this::toSnapshot).orElse(null);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public ShowtimeMetadata lockShowtimeMetadataForBooking(UUID showtimeId) {
+        if (showtimeId == null) {
+            return null;
+        }
+        return showtimeRepository.findByIdForUpdate(showtimeId).map(this::toMetadata).orElse(null);
     }
 
     @Override
@@ -141,19 +159,33 @@ public class ShowtimeService implements ShowtimeModuleApi {
                 .toList();
     }
 
+    private ShowtimeMetadata toMetadata(Showtime showtime) {
+        return new ShowtimeMetadata(
+                showtime.id(),
+                showtime.auditoriumId(),
+                showtime.startsAt(),
+                showtime.basePrice(),
+                toShowtimeState(showtime.status())
+        );
+    }
+
     private ShowtimeSnapshot toSnapshot(Showtime showtime) {
         return new ShowtimeSnapshot(
                     showtime.id(),
                     showtime.auditoriumId(),
                     showtime.startsAt(),
                     showtime.basePrice(),
-                    switch (showtime.status()) {
-                        case SCHEDULED -> ShowtimeState.SCHEDULED;
-                        case CANCELLED -> ShowtimeState.CANCELLED;
-                        case FINISHED -> ShowtimeState.FINISHED;
-                    },
+                    toShowtimeState(showtime.status()),
                     seatRepository.findByAuditoriumId(showtime.auditoriumId()).stream()
                             .map(this::toSnapshot).toList());
+    }
+
+    private ShowtimeState toShowtimeState(ShowtimeStatus status) {
+        return switch (status) {
+            case SCHEDULED -> ShowtimeState.SCHEDULED;
+            case CANCELLED -> ShowtimeState.CANCELLED;
+            case FINISHED -> ShowtimeState.FINISHED;
+        };
     }
 
     private SeatSnapshot toSnapshot(Seat seat) {
