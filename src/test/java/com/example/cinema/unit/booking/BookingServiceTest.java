@@ -25,11 +25,15 @@ import com.example.cinema.modules.movie.business.MovieModuleApi;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionOperations;
 
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -409,5 +413,82 @@ class BookingServiceTest {
                 List.of(standardSeatId, vipSeatId),
                 booking.getSeats().stream().map(bookingSeat::getSeatId).toList()
         );
+    }
+
+    @Test
+    void createBookingFetchesSeatsOutsideTransactionAndLocksInsideTransaction() {
+        List<String> events = new ArrayList<>();
+        TransactionOperations recordingTx = new TransactionOperations() {
+            @Override
+            public <T> T execute(TransactionCallback<T> action) {
+                events.add("tx:begin");
+                T result = action.doInTransaction(new SimpleTransactionStatus());
+                events.add("tx:commit");
+                return result;
+            }
+        };
+        com.example.cinema.modules.theater.business.ShowtimeModuleApi recordingTheaterApi =
+                new com.example.cinema.modules.theater.business.ShowtimeModuleApi() {
+                    @Override
+                    public ShowtimeSnapshot getShowtimeSnapshot(UUID id) {
+                        return theaterApi.getShowtimeSnapshot(id);
+                    }
+
+                    @Override
+                    public ShowtimeSnapshot lockShowtimeForBooking(UUID id) {
+                        return theaterApi.lockShowtimeForBooking(id);
+                    }
+
+                    @Override
+                    public ShowtimeMetadata lockShowtimeMetadataForBooking(UUID id) {
+                        events.add("theater:lockMetadata");
+                        return theaterApi.lockShowtimeMetadataForBooking(id);
+                    }
+
+                    @Override
+                    public List<SeatSnapshot> getSeatSnapshots(List<UUID> seatIds) {
+                        events.add("theater:getSeats");
+                        return theaterApi.getSeatSnapshots(seatIds);
+                    }
+                };
+
+        BookingService leanService = new BookingService(
+                bookingRepository,
+                recordingTheaterApi,
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                recordingTx
+        );
+
+        leanService.createBooking(userId, showtimeId, List.of(vipSeatId, standardSeatId));
+
+        assertEquals(
+                List.of("theater:getSeats", "tx:begin", "theater:lockMetadata", "tx:commit"),
+                events
+        );
+    }
+
+    @Test
+    void createBookingDoesNotOpenTransactionWhenRequestOrSeatLookupIsInvalid() {
+        List<String> txCalls = new ArrayList<>();
+        TransactionOperations recordingTx = new TransactionOperations() {
+            @Override
+            public <T> T execute(TransactionCallback<T> action) {
+                txCalls.add("tx:begin");
+                return action.doInTransaction(new SimpleTransactionStatus());
+            }
+        };
+
+        BookingService leanService = new BookingService(
+                bookingRepository,
+                theaterApi,
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                recordingTx
+        );
+
+        assertThrows(IllegalArgumentException.class,
+                () -> leanService.createBooking(userId, showtimeId, List.of()));
+        assertThrows(IllegalArgumentException.class,
+                () -> leanService.createBooking(userId, showtimeId, List.of(UUID.randomUUID())));
+        assertEquals(List.of(), txCalls);
     }
 }
