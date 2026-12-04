@@ -349,7 +349,7 @@ class BookingServiceTest {
                 NOW,
                 NOW
         );
-        Mockito.when(showtimeRepository.findByIdForUpdate(showtimeId))
+        Mockito.when(showtimeRepository.findByIdForShare(showtimeId))
                 .thenReturn(java.util.Optional.of(scheduledShowtime));
         Mockito.when(showtimeRepository.findById(showtimeId))
                 .thenReturn(java.util.Optional.of(scheduledShowtime));
@@ -372,6 +372,8 @@ class BookingServiceTest {
         );
         wiredBookingService.cancelBooking(userId, booking.getBookingId());
 
+        Mockito.verify(showtimeRepository).findByIdForShare(showtimeId);
+        Mockito.verify(showtimeRepository, Mockito.never()).findByIdForUpdate(Mockito.any());
         Mockito.verify(seatRepository, Mockito.never()).findByAuditoriumId(Mockito.any());
         Mockito.verify(seatRepository, Mockito.times(1)).findByIds(List.of(standardSeatId, vipSeatId));
         assertEquals(1, bookingRepository.getBatchBookedSeatLookupCount());

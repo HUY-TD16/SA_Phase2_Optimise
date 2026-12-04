@@ -85,6 +85,30 @@ class ShowtimeModuleApiTest {
         }
     }
 
+    @Test
+    void bookingLocksUseSharedLockInsteadOfExclusiveLock() {
+        var showtimes = org.mockito.Mockito.mock(com.example.cinema.modules.theater.business.ShowtimeRepository.class);
+        var seats = org.mockito.Mockito.mock(com.example.cinema.modules.theater.business.SeatRepository.class);
+        var service = new com.example.cinema.modules.theater.business.ShowtimeService(showtimes,
+                org.mockito.Mockito.mock(com.example.cinema.modules.theater.business.AuditoriumRepository.class), seats,
+                org.mockito.Mockito.mock(com.example.cinema.modules.movie.business.MovieModuleApi.class), java.time.Clock.systemUTC());
+        UUID id = UUID.randomUUID();
+        UUID roomId = UUID.randomUUID();
+        Instant start = Instant.parse("2030-10-23T11:00:00Z");
+        org.mockito.Mockito.when(showtimes.findByIdForShare(id)).thenReturn(java.util.Optional.of(
+                new com.example.cinema.modules.theater.business.Showtime(id, UUID.randomUUID(), roomId,
+                        start, start.plusSeconds(8100), new BigDecimal("90000.00"),
+                        com.example.cinema.modules.theater.business.ShowtimeStatus.SCHEDULED, start, start)));
+
+        var metadata = service.lockShowtimeMetadataForBooking(id);
+        var snapshot = service.lockShowtimeForBooking(id);
+
+        assertThat(metadata.showtimeId()).isEqualTo(id);
+        assertThat(snapshot.showtimeId()).isEqualTo(id);
+        org.mockito.Mockito.verify(showtimes, org.mockito.Mockito.times(2)).findByIdForShare(id);
+        org.mockito.Mockito.verify(showtimes, org.mockito.Mockito.never()).findByIdForUpdate(org.mockito.Mockito.any());
+    }
+
     private static ShowtimeSnapshot showtime(List<SeatSnapshot> seats) {
         return new ShowtimeSnapshot(
                 UUID.randomUUID(),

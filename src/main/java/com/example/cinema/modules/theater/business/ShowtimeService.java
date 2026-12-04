@@ -137,7 +137,7 @@ public class ShowtimeService implements ShowtimeModuleApi {
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public ShowtimeSnapshot lockShowtimeForBooking(UUID showtimeId) {
-        return showtimeRepository.findByIdForUpdate(showtimeId).map(this::toSnapshot).orElse(null);
+        return showtimeRepository.findByIdForShare(showtimeId).map(this::toSnapshot).orElse(null);
     }
 
     @Override
@@ -146,7 +146,7 @@ public class ShowtimeService implements ShowtimeModuleApi {
         if (showtimeId == null) {
             return null;
         }
-        return showtimeRepository.findByIdForUpdate(showtimeId).map(this::toMetadata).orElse(null);
+        return showtimeRepository.findByIdForShare(showtimeId).map(this::toMetadata).orElse(null);
     }
 
     @Override
