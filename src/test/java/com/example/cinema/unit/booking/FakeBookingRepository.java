@@ -2,31 +2,56 @@ package com.example.cinema.unit.booking;
 
 import com.example.cinema.modules.booking.business.Booking;
 import com.example.cinema.modules.booking.business.BookingRepository;
+import com.example.cinema.modules.booking.business.BookingStatus;
+import com.example.cinema.modules.booking.business.SeatAlreadyBookedException;
 import com.example.cinema.modules.booking.business.bookingSeat;
 
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 class FakeBookingRepository implements BookingRepository {
 
     private final Map<UUID, Booking> bookingsById = new HashMap<>();
     private final Map<SeatKey, UUID> activeBookingBySeat = new HashMap<>();
+    private int batchBookedSeatLookupCount;
+    private int singleSeatExistsLookupCount;
+    private List<UUID> lastBatchBookedSeatLookupIds = List.of();
 
     @Override
     public Booking save(Booking booking) {
+        if (booking.getStatus() == BookingStatus.CONFIRMED) {
+            for (bookingSeat seat : booking.getSeats()) {
+                if (seat.getReleasedAt() == null) {
+                    SeatKey key = new SeatKey(booking.getShowtimeId(), seat.getSeatId());
+                    UUID existingOwner = activeBookingBySeat.get(key);
+                    if (existingOwner != null && !existingOwner.equals(booking.getBookingId())) {
+                        throw new SeatAlreadyBookedException("Seat has already been booked");
+                    }
+                }
+            }
+        }
+
         Booking previousBooking = bookingsById.put(booking.getBookingId(), booking);
         if (previousBooking != null) {
             removeActiveSeats(previousBooking);
         }
 
-        for (bookingSeat seat : booking.getSeats()) {
-            activeBookingBySeat.put(
-                    new SeatKey(booking.getShowtimeId(), seat.getSeatId()),
-                    booking.getBookingId()
-            );
+        if (booking.getStatus() == BookingStatus.CONFIRMED) {
+            for (bookingSeat seat : booking.getSeats()) {
+                if (seat.getReleasedAt() == null) {
+                    activeBookingBySeat.put(
+                            new SeatKey(booking.getShowtimeId(), seat.getSeatId()),
+                            booking.getBookingId()
+                    );
+                }
+            }
         }
         return booking;
     }
@@ -42,6 +67,11 @@ class FakeBookingRepository implements BookingRepository {
     }
 
     @Override
+    public Optional<Booking> findByIdAndUserIdForUpdate(UUID bookingId, UUID userId) {
+        return findByIdAndUserId(bookingId, userId);
+    }
+
+    @Override
     public java.util.List<Booking> findAllByUserId(UUID userId) {
         return bookingsById.values().stream()
                 .filter(booking -> booking.getUserId().equals(userId))
@@ -50,7 +80,13 @@ class FakeBookingRepository implements BookingRepository {
 
     @Override
     public boolean existsByShowtimeIdAndSeatId(UUID showtimeId, UUID seatId) {
+        singleSeatExistsLookupCount++;
         return activeBookingBySeat.containsKey(new SeatKey(showtimeId, seatId));
+    }
+
+    @Override
+    public Booking cancel(Booking booking, java.time.Instant cancelledAt) {
+        return save(booking.cancel(cancelledAt));
     }
 
     @Override
@@ -63,17 +99,45 @@ class FakeBookingRepository implements BookingRepository {
 
     @Override
     public boolean existsConfirmedByShowtimeId(UUID showtimeId) {
-        return bookingsById.values().stream().anyMatch(booking -> booking.getShowtimeId().equals(showtimeId));
+        return bookingsById.values().stream()
+                .anyMatch(booking -> booking.getShowtimeId().equals(showtimeId)
+                        && booking.getStatus() == BookingStatus.CONFIRMED);
     }
 
     @Override
-    public java.util.List<UUID> findBookedSeatIds(UUID showtimeId) {
+    public List<UUID> findBookedSeatIds(UUID showtimeId) {
         return activeBookingBySeat.keySet().stream().filter(key -> key.showtimeId.equals(showtimeId))
                 .map(key -> key.seatId).toList();
     }
 
+    @Override
+    public List<UUID> findBookedSeatIds(UUID showtimeId, Collection<UUID> seatIds) {
+        batchBookedSeatLookupCount++;
+        lastBatchBookedSeatLookupIds = seatIds == null ? List.of() : List.copyOf(seatIds);
+        if (seatIds == null || seatIds.isEmpty()) {
+            return List.of();
+        }
+        Set<UUID> targets = new HashSet<>(seatIds);
+        return activeBookingBySeat.keySet().stream()
+                .filter(key -> key.showtimeId.equals(showtimeId) && targets.contains(key.seatId))
+                .map(key -> key.seatId)
+                .toList();
+    }
+
+    List<UUID> getLastBatchBookedSeatLookupIds() {
+        return lastBatchBookedSeatLookupIds;
+    }
+
     int getBookingCount() {
         return bookingsById.size();
+    }
+
+    int getBatchBookedSeatLookupCount() {
+        return batchBookedSeatLookupCount;
+    }
+
+    int getSingleSeatExistsLookupCount() {
+        return singleSeatExistsLookupCount;
     }
 
     private void removeActiveSeats(Booking booking) {

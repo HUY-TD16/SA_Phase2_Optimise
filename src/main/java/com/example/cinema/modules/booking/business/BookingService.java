@@ -4,17 +4,22 @@ import com.example.cinema.modules.theater.business.ShowtimeModuleApi;
 import com.example.cinema.modules.theater.business.ShowtimeNotFoundException;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.SeatKind;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.SeatSnapshot;
+import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeMetadata;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeSnapshot;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeState;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Clock;
-import java.util.ArrayList;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -25,17 +30,25 @@ import java.util.UUID;
 public class BookingService {
 
     private static final BigDecimal VIP_MULTIPLIER = new BigDecimal("1.20");
+    private static final Duration CANCELLATION_CUTOFF = Duration.ofMinutes(30);
 
     private final BookingRepository bookingRepository;
     private final ShowtimeModuleApi showtimeModuleApi;
     private final Clock clock;
+    private final TransactionOperations transactionOperations;
 
     @Autowired
     public BookingService(
             BookingRepository bookingRepository,
-            ShowtimeModuleApi showtimeModuleApi
+            ShowtimeModuleApi showtimeModuleApi,
+            ObjectProvider<TransactionOperations> transactionOperationsProvider
     ) {
-        this(bookingRepository, showtimeModuleApi, Clock.systemUTC());
+        this(
+                bookingRepository,
+                showtimeModuleApi,
+                Clock.systemUTC(),
+                transactionOperationsProvider.getIfAvailable(TransactionOperations::withoutTransaction)
+        );
     }
 
     public BookingService(
@@ -43,34 +56,48 @@ public class BookingService {
             ShowtimeModuleApi showtimeModuleApi,
             Clock clock
     ) {
+        this(bookingRepository, showtimeModuleApi, clock, TransactionOperations.withoutTransaction());
+    }
+
+    public BookingService(
+            BookingRepository bookingRepository,
+            ShowtimeModuleApi showtimeModuleApi,
+            Clock clock,
+            TransactionOperations transactionOperations
+    ) {
         this.bookingRepository = bookingRepository;
         this.showtimeModuleApi = showtimeModuleApi;
         this.clock = clock;
+        this.transactionOperations = transactionOperations != null
+                ? transactionOperations
+                : TransactionOperations.withoutTransaction();
     }
 
-    @Transactional
     public Booking createBooking(UUID userId, UUID showtimeId, List<UUID> seatIds) {
         validateBookingRequest(userId, showtimeId, seatIds);
+        List<UUID> sortedSeatIds = seatIds.stream().sorted().toList();
+        List<SeatSnapshot> sortedSeats = validateAndSortSeatSnapshots(
+                showtimeModuleApi.getSeatSnapshots(sortedSeatIds),
+                sortedSeatIds
+        );
 
-        ShowtimeSnapshot showtime = showtimeModuleApi.lockShowtimeForBooking(showtimeId);
-        List<SeatSnapshot> seatSnapshots = showtimeModuleApi.getSeatSnapshots(seatIds);
+        return transactionOperations.execute(status -> {
+            ShowtimeMetadata showtime = showtimeModuleApi.lockShowtimeMetadataForBooking(showtimeId);
+            validateShowtime(showtime, showtimeId);
+            validateSeatAuditoriums(showtime, sortedSeats);
+            validateSeatAvailable(sortedSeatIds, showtimeId);
 
-        validateShowtime(showtime, showtimeId);
-        validateSeats(showtime, seatSnapshots, seatIds);
-        validateSeatAvailable(seatIds, showtimeId);
+            List<bookingSeat> bookingSeats = createBookingSeats(showtime, sortedSeats);
+            BigDecimal totalAmount = getTotalAmount(bookingSeats);
 
-        List<bookingSeat> bookingSeats = createBookingSeats(showtime, seatSnapshots);
-        BigDecimal totalAmount = getTotalAmount(bookingSeats);
-
-        Booking booking = new Booking(userId, showtimeId, bookingSeats, totalAmount);
-        return bookingRepository.save(booking);
+            Booking booking = new Booking(userId, showtimeId, bookingSeats, totalAmount);
+            return bookingRepository.save(booking);
+        });
     }
 
     private void validateSeatAvailable(List<UUID> seatIds, UUID showtimeId) {
-        for (UUID seatId : seatIds) {
-            if (bookingRepository.existsByShowtimeIdAndSeatId(showtimeId, seatId)) {
-                throw new IllegalArgumentException("Seat has already been booked");
-            }
+        if (!bookingRepository.findBookedSeatIds(showtimeId, seatIds).isEmpty()) {
+            throw new SeatAlreadyBookedException("Seat has already been booked");
         }
     }
 
@@ -81,8 +108,26 @@ public class BookingService {
 
     @Transactional
     public void cancelBooking(UUID userId, UUID bookingId) {
-        Booking booking = getBookingByUserId(userId, bookingId);
-        deleteBooking(booking);
+        if (userId == null || bookingId == null) {
+            throw new IllegalArgumentException("userId and bookingId must not be null");
+        }
+        Booking booking = bookingRepository.findByIdAndUserIdForUpdate(bookingId, userId)
+                .orElseThrow(() -> new BookingNotFoundException(bookingId));
+
+        if (booking.getStatus() == BookingStatus.CANCELLED) {
+            throw new BookingCannotBeCancelledException("Booking has already been cancelled");
+        }
+
+        ShowtimeMetadata showtime = showtimeModuleApi.getShowtimeMetadata(booking.getShowtimeId());
+        Instant now = clock.instant();
+        if (showtime == null
+                || showtime.startsAt() == null
+                || now.isAfter(showtime.startsAt().minus(CANCELLATION_CUTOFF))) {
+            throw new BookingCannotBeCancelledException(
+                    "Bookings can only be cancelled at least 30 minutes before showtime");
+        }
+
+        bookingRepository.cancel(booking, now);
     }
 
     public List<Booking> getBookingsByUserId(UUID userId) {
@@ -130,15 +175,14 @@ public class BookingService {
     }
 
     private List<bookingSeat> createBookingSeats(
-            ShowtimeSnapshot showtime,
-            List<SeatSnapshot> seatSnapshots
+            ShowtimeMetadata showtime,
+            List<SeatSnapshot> sortedSeats
     ) {
-        List<bookingSeat> bookingSeats = new ArrayList<>();
-        for (SeatSnapshot seatSnapshot : seatSnapshots) {
-            BigDecimal price = calculateSeatPrice(showtime.basePrice(), seatSnapshot.type());
-            bookingSeats.add(new bookingSeat(seatSnapshot.seatId(), price));
-        }
-        return bookingSeats;
+        return sortedSeats.stream()
+                .map(seatSnapshot -> new bookingSeat(
+                        seatSnapshot.seatId(),
+                        calculateSeatPrice(showtime.basePrice(), seatSnapshot.type())))
+                .toList();
     }
 
     private void validateBookingRequest(
@@ -163,7 +207,7 @@ public class BookingService {
         }
     }
 
-    private void validateShowtime(ShowtimeSnapshot showtime, UUID showtimeId) {
+    private void validateShowtime(ShowtimeMetadata showtime, UUID showtimeId) {
         if (showtime == null || !showtimeId.equals(showtime.showtimeId())) {
             throw new IllegalArgumentException("Showtime was not found");
         }
@@ -181,8 +225,7 @@ public class BookingService {
         }
     }
 
-    private void validateSeats(
-            ShowtimeSnapshot showtime,
+    private List<SeatSnapshot> validateAndSortSeatSnapshots(
             List<SeatSnapshot> seatSnapshots,
             List<UUID> requestedSeatIds
     ) {
@@ -190,24 +233,31 @@ public class BookingService {
             throw new IllegalArgumentException("Theater did not return every requested seat");
         }
 
-        HashSet<UUID> returnedSeatIds = new HashSet<>();
-        HashSet<UUID> showtimeSeatIds = new HashSet<>();
-        for (SeatSnapshot seat : showtime.seats()) {
-            showtimeSeatIds.add(seat.seatId());
-        }
+        Set<UUID> requestedSet = new HashSet<>(requestedSeatIds);
+        Set<UUID> returnedSeatIds = new HashSet<>();
         for (SeatSnapshot seatSnapshot : seatSnapshots) {
             if (seatSnapshot == null
                     || seatSnapshot.seatId() == null
-                    || !requestedSeatIds.contains(seatSnapshot.seatId())
+                    || !requestedSet.contains(seatSnapshot.seatId())
                     || !returnedSeatIds.add(seatSnapshot.seatId())) {
                 throw new IllegalArgumentException("Theater returned an invalid seat list");
             }
-            if (!showtime.auditoriumId().equals(seatSnapshot.auditoriumId())
-                    || !showtimeSeatIds.contains(seatSnapshot.seatId())) {
-                throw new IllegalArgumentException("Seat does not belong to showtime auditorium");
-            }
             if (seatSnapshot.type() == null) {
                 throw new IllegalArgumentException("Seat type is missing");
+            }
+        }
+        return seatSnapshots.stream()
+                .sorted(Comparator.comparing(SeatSnapshot::seatId))
+                .toList();
+    }
+
+    private void validateSeatAuditoriums(
+            ShowtimeMetadata showtime,
+            List<SeatSnapshot> seatSnapshots
+    ) {
+        for (SeatSnapshot seatSnapshot : seatSnapshots) {
+            if (!showtime.auditoriumId().equals(seatSnapshot.auditoriumId())) {
+                throw new IllegalArgumentException("Seat does not belong to showtime auditorium");
             }
         }
     }

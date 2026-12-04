@@ -1,19 +1,39 @@
 package com.example.cinema.unit.booking;
 
 import com.example.cinema.modules.booking.business.Booking;
+import com.example.cinema.modules.booking.business.BookingCannotBeCancelledException;
 import com.example.cinema.modules.booking.business.BookingNotFoundException;
 import com.example.cinema.modules.booking.business.BookingService;
+import com.example.cinema.modules.booking.business.BookingStatus;
+import com.example.cinema.modules.booking.business.PaymentStatus;
+import com.example.cinema.modules.booking.business.SeatAlreadyBookedException;
+import com.example.cinema.modules.booking.business.bookingSeat;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.SeatKind;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.SeatSnapshot;
+import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeMetadata;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeSnapshot;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeState;
+import com.example.cinema.modules.theater.business.AuditoriumRepository;
+import com.example.cinema.modules.theater.business.Seat;
+import com.example.cinema.modules.theater.business.SeatRepository;
+import com.example.cinema.modules.theater.business.SeatType;
+import com.example.cinema.modules.theater.business.Showtime;
+import com.example.cinema.modules.theater.business.ShowtimeRepository;
+import com.example.cinema.modules.theater.business.ShowtimeService;
+import com.example.cinema.modules.theater.business.ShowtimeStatus;
+import com.example.cinema.modules.movie.business.MovieModuleApi;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionOperations;
 
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -29,8 +49,8 @@ class BookingServiceTest {
     private final UUID userId = UUID.randomUUID();
     private final UUID showtimeId = UUID.randomUUID();
     private final UUID auditoriumId = UUID.randomUUID();
-    private final UUID standardSeatId = UUID.randomUUID();
-    private final UUID vipSeatId = UUID.randomUUID();
+    private final UUID standardSeatId = UUID.fromString("00000000-0000-0000-0000-000000000001");
+    private final UUID vipSeatId = UUID.fromString("00000000-0000-0000-0000-000000000002");
 
     private FakeBookingRepository bookingRepository;
     private FakeShowtimeModuleApi theaterApi;
@@ -68,6 +88,10 @@ class BookingServiceTest {
         );
 
         assertNotNull(booking.getBookingId());
+        assertNotNull(booking.getBookingCode());
+        assertEquals(BookingStatus.CONFIRMED, booking.getStatus());
+        assertEquals(null, booking.getCancelledAt());
+        assertEquals(null, booking.getSeats().get(0).getReleasedAt());
         assertEquals(userId, booking.getUserId());
         assertEquals(showtimeId, booking.getShowtimeId());
         assertEquals(2, booking.getSeats().size());
@@ -75,6 +99,10 @@ class BookingServiceTest {
         assertEquals(new BigDecimal("120000.00"), booking.getSeats().get(1).getPrice());
         assertEquals(new BigDecimal("220000.00"), booking.getTotalAmount());
         assertEquals(1, bookingRepository.getBookingCount());
+        assertEquals(1, bookingRepository.getBatchBookedSeatLookupCount());
+        assertEquals(0, bookingRepository.getSingleSeatExistsLookupCount());
+        assertEquals(1, theaterApi.getLockMetadataCallCount());
+        assertEquals(0, theaterApi.getFullSnapshotCallCount());
     }
 
     @Test
@@ -157,8 +185,23 @@ class BookingServiceTest {
     void rejectsSeatAlreadyBookedForSameShowtime() {
         bookingService.createBooking(userId, showtimeId, List.of(standardSeatId));
 
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(SeatAlreadyBookedException.class,
                 () -> bookingService.createBooking(UUID.randomUUID(), showtimeId, List.of(standardSeatId)));
+    }
+
+    @Test
+    void multiSeatBookingFailsAtomicallyWhenAnySeatIsAlreadyBooked() {
+        bookingService.createBooking(userId, showtimeId, List.of(vipSeatId));
+
+        assertThrows(SeatAlreadyBookedException.class,
+                () -> bookingService.createBooking(
+                        UUID.randomUUID(),
+                        showtimeId,
+                        List.of(standardSeatId, vipSeatId)
+                ));
+        assertEquals(1, bookingRepository.getBookingCount());
+        assertEquals(false, bookingRepository.existsByShowtimeIdAndSeatId(showtimeId, standardSeatId));
+        assertEquals(true, bookingRepository.existsByShowtimeIdAndSeatId(showtimeId, vipSeatId));
     }
 
     @Test
@@ -190,8 +233,56 @@ class BookingServiceTest {
         assertEquals(1, bookingRepository.getBookingCount());
 
         bookingService.cancelBooking(userId, booking.getBookingId());
-        assertEquals(0, bookingRepository.getBookingCount());
+        assertEquals(1, bookingRepository.getBookingCount());
+        Booking cancelled = bookingService.getBookingByUserId(userId, booking.getBookingId());
+        assertEquals(BookingStatus.CANCELLED, cancelled.getStatus());
+        assertEquals(NOW, cancelled.getCancelledAt());
+        assertEquals(NOW, cancelled.getSeats().get(0).getReleasedAt());
         assertDoesNotThrow(() -> bookingService.createBooking(UUID.randomUUID(), showtimeId, List.of(standardSeatId)));
+    }
+
+    @Test
+    void rejectsCancellingAlreadyCancelledBooking() {
+        Booking booking = bookingService.createBooking(userId, showtimeId, List.of(standardSeatId));
+        bookingService.cancelBooking(userId, booking.getBookingId());
+
+        assertThrows(BookingCannotBeCancelledException.class,
+                () -> bookingService.cancelBooking(userId, booking.getBookingId()));
+    }
+
+    @Test
+    void allowsCancellationAtExactlyThirtyMinutesBeforeShowtime() {
+        theaterApi.setShowtimeSnapshot(new ShowtimeSnapshot(
+                showtimeId,
+                auditoriumId,
+                NOW.plusSeconds(1_800),
+                new BigDecimal("100000.00"),
+                ShowtimeState.SCHEDULED,
+                List.of()
+        ));
+        Booking booking = bookingService.createBooking(userId, showtimeId, List.of(standardSeatId));
+
+        assertDoesNotThrow(() -> bookingService.cancelBooking(userId, booking.getBookingId()));
+        assertEquals(BookingStatus.CANCELLED,
+                bookingService.getBookingByUserId(userId, booking.getBookingId()).getStatus());
+    }
+
+    @Test
+    void rejectsCancellationLessThanThirtyMinutesBeforeShowtime() {
+        theaterApi.setShowtimeSnapshot(new ShowtimeSnapshot(
+                showtimeId,
+                auditoriumId,
+                NOW.plusSeconds(1_799),
+                new BigDecimal("100000.00"),
+                ShowtimeState.SCHEDULED,
+                List.of()
+        ));
+        Booking booking = bookingService.createBooking(userId, showtimeId, List.of(standardSeatId));
+
+        assertThrows(BookingCannotBeCancelledException.class,
+                () -> bookingService.cancelBooking(userId, booking.getBookingId()));
+        assertEquals(BookingStatus.CONFIRMED,
+                bookingService.getBookingByUserId(userId, booking.getBookingId()).getStatus());
     }
 
     @Test
@@ -210,6 +301,21 @@ class BookingServiceTest {
         assertThrows(com.example.cinema.modules.theater.business.ShowtimeHasBookingsException.class,
                 () -> guard.checkCancellationAllowed(showtimeId));
         bookingService.deleteBooking(booking);
+        assertDoesNotThrow(() -> guard.checkCancellationAllowed(showtimeId));
+
+        Booking cancelledBooking = new Booking(
+                UUID.randomUUID(),
+                "BK-CANCELLED001",
+                userId,
+                showtimeId,
+                List.of(new bookingSeat(standardSeatId, new BigDecimal("100000.00"), NOW)),
+                new BigDecimal("100000.00"),
+                NOW,
+                PaymentStatus.PENDING,
+                BookingStatus.CANCELLED,
+                NOW
+        );
+        bookingRepository.save(cancelledBooking);
         assertDoesNotThrow(() -> guard.checkCancellationAllowed(showtimeId));
     }
 
@@ -230,5 +336,166 @@ class BookingServiceTest {
                 () -> bookingService.getSeatAvailability(UUID.randomUUID()));
         assertThrows(com.example.cinema.modules.theater.business.ShowtimeNotFoundException.class,
                 () -> bookingService.getSeatAvailabilitySummary(UUID.randomUUID()));
+    }
+
+    @Test
+    void createAndCancelBookingDoNotLoadAuditoriumSeatLayoutFromTheater() {
+        ShowtimeRepository showtimeRepository = Mockito.mock(ShowtimeRepository.class);
+        SeatRepository seatRepository = Mockito.mock(SeatRepository.class);
+        ShowtimeService realTheaterService = new ShowtimeService(
+                showtimeRepository,
+                Mockito.mock(AuditoriumRepository.class),
+                seatRepository,
+                Mockito.mock(MovieModuleApi.class),
+                Clock.fixed(NOW, ZoneOffset.UTC)
+        );
+        Showtime scheduledShowtime = new Showtime(
+                showtimeId,
+                UUID.randomUUID(),
+                auditoriumId,
+                NOW.plusSeconds(3_600),
+                NOW.plusSeconds(10_800),
+                new BigDecimal("100000.00"),
+                ShowtimeStatus.SCHEDULED,
+                NOW,
+                NOW
+        );
+        Mockito.when(showtimeRepository.findByIdForShare(showtimeId))
+                .thenReturn(java.util.Optional.of(scheduledShowtime));
+        Mockito.when(showtimeRepository.findById(showtimeId))
+                .thenReturn(java.util.Optional.of(scheduledShowtime));
+        Mockito.when(seatRepository.findByIds(List.of(standardSeatId, vipSeatId)))
+                .thenReturn(List.of(
+                        new Seat(standardSeatId, auditoriumId, "A", 1, SeatType.STANDARD),
+                        new Seat(vipSeatId, auditoriumId, "A", 2, SeatType.VIP)
+                ));
+
+        BookingService wiredBookingService = new BookingService(
+                bookingRepository,
+                realTheaterService,
+                Clock.fixed(NOW, ZoneOffset.UTC)
+        );
+
+        Booking booking = wiredBookingService.createBooking(
+                userId,
+                showtimeId,
+                List.of(standardSeatId, vipSeatId)
+        );
+        wiredBookingService.cancelBooking(userId, booking.getBookingId());
+
+        Mockito.verify(showtimeRepository).findByIdForShare(showtimeId);
+        Mockito.verify(showtimeRepository, Mockito.never()).findByIdForUpdate(Mockito.any());
+        Mockito.verify(seatRepository, Mockito.never()).findByAuditoriumId(Mockito.any());
+        Mockito.verify(seatRepository, Mockito.times(1)).findByIds(List.of(standardSeatId, vipSeatId));
+        assertEquals(1, bookingRepository.getBatchBookedSeatLookupCount());
+        assertEquals(0, bookingRepository.getSingleSeatExistsLookupCount());
+    }
+
+    @Test
+    void showtimeMetadataRejectsNegativeBasePrice() {
+        assertThrows(IllegalArgumentException.class, () -> new ShowtimeMetadata(
+                showtimeId,
+                auditoriumId,
+                NOW.plusSeconds(3_600),
+                new BigDecimal("-0.01"),
+                ShowtimeState.SCHEDULED
+        ));
+    }
+
+    @Test
+    void sortsSeatIdsAscendingForAvailabilityCheckAndPersistence() {
+        theaterApi.setSeats(List.of(
+                new SeatSnapshot(vipSeatId, auditoriumId, "A", 2, SeatKind.VIP),
+                new SeatSnapshot(standardSeatId, auditoriumId, "A", 1, SeatKind.STANDARD)
+        ));
+
+        Booking booking = bookingService.createBooking(
+                userId,
+                showtimeId,
+                List.of(vipSeatId, standardSeatId)
+        );
+
+        assertEquals(List.of(standardSeatId, vipSeatId), bookingRepository.getLastBatchBookedSeatLookupIds());
+        assertEquals(
+                List.of(standardSeatId, vipSeatId),
+                booking.getSeats().stream().map(bookingSeat::getSeatId).toList()
+        );
+    }
+
+    @Test
+    void createBookingFetchesSeatsOutsideTransactionAndLocksInsideTransaction() {
+        List<String> events = new ArrayList<>();
+        TransactionOperations recordingTx = new TransactionOperations() {
+            @Override
+            public <T> T execute(TransactionCallback<T> action) {
+                events.add("tx:begin");
+                T result = action.doInTransaction(new SimpleTransactionStatus());
+                events.add("tx:commit");
+                return result;
+            }
+        };
+        com.example.cinema.modules.theater.business.ShowtimeModuleApi recordingTheaterApi =
+                new com.example.cinema.modules.theater.business.ShowtimeModuleApi() {
+                    @Override
+                    public ShowtimeSnapshot getShowtimeSnapshot(UUID id) {
+                        return theaterApi.getShowtimeSnapshot(id);
+                    }
+
+                    @Override
+                    public ShowtimeSnapshot lockShowtimeForBooking(UUID id) {
+                        return theaterApi.lockShowtimeForBooking(id);
+                    }
+
+                    @Override
+                    public ShowtimeMetadata lockShowtimeMetadataForBooking(UUID id) {
+                        events.add("theater:lockMetadata");
+                        return theaterApi.lockShowtimeMetadataForBooking(id);
+                    }
+
+                    @Override
+                    public List<SeatSnapshot> getSeatSnapshots(List<UUID> seatIds) {
+                        events.add("theater:getSeats");
+                        return theaterApi.getSeatSnapshots(seatIds);
+                    }
+                };
+
+        BookingService leanService = new BookingService(
+                bookingRepository,
+                recordingTheaterApi,
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                recordingTx
+        );
+
+        leanService.createBooking(userId, showtimeId, List.of(vipSeatId, standardSeatId));
+
+        assertEquals(
+                List.of("theater:getSeats", "tx:begin", "theater:lockMetadata", "tx:commit"),
+                events
+        );
+    }
+
+    @Test
+    void createBookingDoesNotOpenTransactionWhenRequestOrSeatLookupIsInvalid() {
+        List<String> txCalls = new ArrayList<>();
+        TransactionOperations recordingTx = new TransactionOperations() {
+            @Override
+            public <T> T execute(TransactionCallback<T> action) {
+                txCalls.add("tx:begin");
+                return action.doInTransaction(new SimpleTransactionStatus());
+            }
+        };
+
+        BookingService leanService = new BookingService(
+                bookingRepository,
+                theaterApi,
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                recordingTx
+        );
+
+        assertThrows(IllegalArgumentException.class,
+                () -> leanService.createBooking(userId, showtimeId, List.of()));
+        assertThrows(IllegalArgumentException.class,
+                () -> leanService.createBooking(userId, showtimeId, List.of(UUID.randomUUID())));
+        assertEquals(List.of(), txCalls);
     }
 }
