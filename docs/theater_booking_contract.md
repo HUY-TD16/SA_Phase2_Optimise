@@ -23,14 +23,17 @@ List<SeatSnapshot> getSeatSnapshots(List<UUID> seatIds);
 
 ## 2. Tạo booking và khóa suất
 
-`BookingService.createBooking` chạy trong một transaction:
+`BookingService.createBooking` thu hẹp ranh giới transaction (Lean Transaction Boundary):
 
-1. Kiểm tra người đặt, ID suất, 1–8 ghế, ID null/trùng.
-2. Gọi `lockShowtimeMetadataForBooking`: khóa hàng suất đến hết transaction và trả về `ShowtimeMetadata` nhẹ (không tải toàn bộ ghế phòng chiếu). Method yêu cầu transaction đang hoạt động (`MANDATORY`).
-3. Gọi `getSeatSnapshots` đúng 1 lần cho tập ghế yêu cầu; kiểm tra suất `SCHEDULED`, chưa bắt đầu và giá dương.
-4. Đối chiếu tập ID và `SeatSnapshot.auditoriumId` khớp với `ShowtimeMetadata.auditoriumId`.
-5. Kiểm tra ghế đã đặt bằng 1 truy vấn tập hợp (`findBookedSeatIds(showtimeId, seatIds)`); tính giá STANDARD = basePrice, VIP = basePrice × 1.20, scale 2/HALF_UP; lưu booking cùng ghế.
-6. Commit và giải phóng khóa. Partial unique index `uq_active_booking_seat` tại database tiếp tục bảo vệ đặt trùng.
+- **Ngoài transaction:**
+  1. Kiểm tra người đặt, ID suất, 1–8 ghế, ID null/trùng.
+  2. Chuẩn hóa sắp xếp `seatIds` tăng dần cố định (`sortedSeatIds`) để tránh deadlock vòng tròn khi chèn nhiều ghế đồng thời.
+  3. Gọi `getSeatSnapshots(sortedSeatIds)` đúng 1 lần cho tập ghế yêu cầu; kiểm tra đủ số lượng ghế, không null/trùng, hợp lệ loại ghế và sắp xếp theo `seatId` tăng dần.
+- **Bên trong transaction (`TransactionOperations`):**
+  1. Gọi `lockShowtimeMetadataForBooking(showtimeId)`: đặt khóa chia sẻ `PESSIMISTIC_READ` (`SELECT ... FOR SHARE` trên PostgreSQL) lên hàng suất đến hết transaction và trả về `ShowtimeMetadata` nhẹ (không tải toàn bộ ghế phòng chiếu). Các giao dịch đặt ghế khác nhau trên cùng suất chiếu chạy song song, không chặn nhau. Method yêu cầu transaction đang hoạt động (`MANDATORY`).
+  2. Kiểm tra suất `SCHEDULED`, chưa bắt đầu, giá dương và đối chiếu `SeatSnapshot.auditoriumId` khớp với `ShowtimeMetadata.auditoriumId`.
+  3. Kiểm tra ghế đã đặt bằng 1 truy vấn tập hợp (`findBookedSeatIds(showtimeId, sortedSeatIds)`); tính giá STANDARD = basePrice, VIP = basePrice × 1.20, scale 2/HALF_UP; lưu booking cùng các ghế theo thứ tự `seatId` tăng dần.
+  4. Commit và giải phóng khóa. Partial unique index `uq_active_booking_seat` tại database tiếp tục bảo vệ đặt trùng và dịch sang `SeatAlreadyBookedException`.
 
 `getShowtimeSnapshot`, `getShowtimeMetadata` và `findShowtime` dành cho truy vấn chỉ đọc, không thay thế method khóa khi tạo booking.
 
@@ -38,7 +41,7 @@ List<SeatSnapshot> getSeatSnapshots(List<UUID> seatIds);
 
 Theater định nghĩa port `ShowtimeCancellationGuard.checkCancellationAllowed(UUID)`. Booking triển khai bằng `BookingShowtimeCancellationGuard`, chỉ dùng repository Booking. Theater không import package Booking.
 
-`ShowtimeService.cancel` khóa cùng hàng suất mà Booking sử dụng, kiểm tra `SCHEDULED` và chưa bắt đầu, gọi guard, rồi lưu `CANCELLED`. Có booking xác nhận trả `409 SHOWTIME_HAS_CONFIRMED_BOOKINGS`.
+`ShowtimeService.cancel` dùng khóa độc quyền `PESSIMISTIC_WRITE` (`SELECT ... FOR UPDATE`) trên cùng hàng suất mà Booking khóa chia sẻ (`FOR SHARE`) — hai chế độ khóa này xung đột với nhau ở PostgreSQL nên đặt vé và hủy suất vẫn loại trừ lẫn nhau hoàn toàn. Service kiểm tra `SCHEDULED` và chưa bắt đầu, gọi guard, rồi lưu `CANCELLED`. Có booking xác nhận trả `409 SHOWTIME_HAS_CONFIRMED_BOOKINGS`.
 
 Persistence Booking hiện chưa có cột trạng thái với các giá trị `CONFIRMED`/`CANCELLED`: mỗi booking đã lưu được xem là xác nhận và giữ ghế đến khi bị xóa theo luồng hiện có. `existsConfirmedByShowtimeId` kiểm tra sự tồn tại booking, độc lập với `payment_status` (`PENDING`/`PAID`/`FAILED`). Khi Booking bổ sung hủy mềm theo SPEC, module Booking phải đổi implementation sang lọc `CONFIRMED` và ghế chưa giải phóng; chữ ký Theater không đổi.
 
