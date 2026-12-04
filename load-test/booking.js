@@ -1,8 +1,8 @@
 import exec from 'k6/execution';
 import { fail, sleep } from 'k6';
-import { VUS, constantOptions, fixture, request, data, cleanupUsers, summary } from './lib/common.js';
+import { VUS, LOAD_MODEL, selectOptions, fixture, request, data, cleanupUsers, summary } from './lib/common.js';
 const saved = fixture(true);
-export const options = constantOptions(true);
+export const options = selectOptions(true);
 const bookingsByUser = {};
 export function setup() {
     if (!saved.loadUsers || saved.loadUsers.length < 2 * VUS || !saved.showtimeId || !saved.movieIds.length)
@@ -27,8 +27,8 @@ export function traffic() {
     else if (position < 19) {
         const lastBooking = bookingsByUser[user.userId];
         if (lastBooking) {
-            const cancelled = request('DELETE','/api/v1/bookings/' + lastBooking,null,user.token,[204],'cleanup','cleanup');
-            if (cancelled.status !== 204) fail('Cannot release the previous fixture booking');
+            const cancelled = request('DELETE','/api/v1/bookings/' + lastBooking,null,user.token,[200,204],'cleanup','cleanup');
+            if (![200, 204].includes(cancelled.status)) fail('Cannot release the previous fixture booking');
         }
         delete bookingsByUser[user.userId];
         const response = request('POST','/api/v1/bookings',{ showtimeId: saved.showtimeId, seatIds: [user.seatId] },user.token,[201],'booking');
@@ -36,7 +36,7 @@ export function traffic() {
         if (response.status === 201 && result && result.bookingId) bookingsByUser[user.userId] = result.bookingId;
         else fail('Booking did not return its ID');
     } else request('GET','/api/v1/bookings',null,user.token);
-    sleep(0.1);
+    if (LOAD_MODEL === 'closed') sleep(0.1);
 }
 export function teardown() { cleanupUsers(saved.loadUsers.slice(0,2*VUS)); }
 export function handleSummary(result) { return summary('booking',result); }
