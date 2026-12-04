@@ -1,8 +1,8 @@
 import { check, fail, sleep } from 'k6';
 import exec from 'k6/execution';
-import { constantOptions, fixture, request, data, parse, summary } from './lib/common.js';
+import { LOAD_MODEL, selectOptions, fixture, request, data, parse, summary } from './lib/common.js';
 const saved = fixture();
-export const options = constantOptions();
+export const options = selectOptions();
 export function setup() {
     let ids = saved && saved.movieIds;
     if (!ids || !ids.length) {
@@ -25,6 +25,6 @@ export function traffic(context) {
         const body = parse(r);
         return !!body && (list ? Array.isArray(body.data) && !!body.meta : !!body.data && body.data.id === id);
     } }, { phase: exec.scenario.name });
-    sleep(0.1);
+    if (LOAD_MODEL === 'closed') sleep(0.1);
 }
 export function handleSummary(result) { return summary('movie-read',result); }
