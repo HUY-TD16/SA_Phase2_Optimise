@@ -72,6 +72,16 @@ public interface ShowtimeModuleApi {
     }
 
     /**
+     * Finds physical seats for a showtime without exposing Theater persistence models.
+     *
+     * @param showtimeId showtime identifier
+     * @return an empty result when the showtime does not exist
+     */
+    default Optional<List<SeatSnapshot>> findShowtimeSeats(UUID showtimeId) {
+        return findShowtime(showtimeId).map(ShowtimeSnapshot::seats);
+    }
+
+    /**
      * Immutable showtime metadata required by booking write/cancel rules without seat layout.
      */
     record ShowtimeMetadata(

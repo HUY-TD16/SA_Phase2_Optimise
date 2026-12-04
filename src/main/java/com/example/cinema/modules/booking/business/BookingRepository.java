@@ -2,8 +2,10 @@ package com.example.cinema.modules.booking.business;
 
 import java.time.Instant;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 public interface BookingRepository {
@@ -15,6 +17,9 @@ public interface BookingRepository {
     boolean existsByShowtimeIdAndSeatId(UUID showtimeId, UUID seatId);
     boolean existsConfirmedByShowtimeId(UUID showtimeId);
     List<UUID> findBookedSeatIds(UUID showtimeId);
+    default Set<UUID> findBookedSeatIdSet(UUID showtimeId) {
+        return new HashSet<>(findBookedSeatIds(showtimeId));
+    }
     List<UUID> findBookedSeatIds(UUID showtimeId, Collection<UUID> seatIds);
     Booking cancel(Booking booking, Instant cancelledAt);
     void deleteById(UUID bookingId);

@@ -10,6 +10,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Propagation;
@@ -96,6 +97,11 @@ public class ShowtimeService implements ShowtimeModuleApi {
         return showtimeRepository.findByMovieIdAndStartsAtBetween(movieId, from, to);
     }
 
+    @Transactional(readOnly = true)
+    public List<Showtime> findScheduledByMovieIdAndStartsAtBetween(UUID movieId, Instant from, Instant to) {
+        return showtimeRepository.findScheduledByMovieIdAndStartsAtBetween(movieId, from, to);
+    }
+
     @Transactional
     public void cancel(UUID showtimeId) {
         Showtime showtime = showtimeRepository.findByIdForUpdate(showtimeId)
@@ -124,6 +130,16 @@ public class ShowtimeService implements ShowtimeModuleApi {
             return null;
         }
         return showtimeRepository.findById(showtimeId).map(this::toSnapshot).orElse(null);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<List<SeatSnapshot>> findShowtimeSeats(UUID showtimeId) {
+        if (showtimeId == null) {
+            return Optional.empty();
+        }
+        return showtimeRepository.findAuditoriumIdById(showtimeId)
+                .map(seatRepository::findSeatSnapshotsByAuditoriumId);
     }
 
     @Override
