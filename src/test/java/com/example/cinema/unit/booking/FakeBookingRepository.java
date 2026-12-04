@@ -22,6 +22,7 @@ class FakeBookingRepository implements BookingRepository {
     private final Map<SeatKey, UUID> activeBookingBySeat = new HashMap<>();
     private int batchBookedSeatLookupCount;
     private int singleSeatExistsLookupCount;
+    private List<UUID> lastBatchBookedSeatLookupIds = List.of();
 
     @Override
     public Booking save(Booking booking) {
@@ -112,6 +113,7 @@ class FakeBookingRepository implements BookingRepository {
     @Override
     public List<UUID> findBookedSeatIds(UUID showtimeId, Collection<UUID> seatIds) {
         batchBookedSeatLookupCount++;
+        lastBatchBookedSeatLookupIds = seatIds == null ? List.of() : List.copyOf(seatIds);
         if (seatIds == null || seatIds.isEmpty()) {
             return List.of();
         }
@@ -120,6 +122,10 @@ class FakeBookingRepository implements BookingRepository {
                 .filter(key -> key.showtimeId.equals(showtimeId) && targets.contains(key.seatId))
                 .map(key -> key.seatId)
                 .toList();
+    }
+
+    List<UUID> getLastBatchBookedSeatLookupIds() {
+        return lastBatchBookedSeatLookupIds;
     }
 
     int getBookingCount() {

@@ -45,8 +45,8 @@ class BookingServiceTest {
     private final UUID userId = UUID.randomUUID();
     private final UUID showtimeId = UUID.randomUUID();
     private final UUID auditoriumId = UUID.randomUUID();
-    private final UUID standardSeatId = UUID.randomUUID();
-    private final UUID vipSeatId = UUID.randomUUID();
+    private final UUID standardSeatId = UUID.fromString("00000000-0000-0000-0000-000000000001");
+    private final UUID vipSeatId = UUID.fromString("00000000-0000-0000-0000-000000000002");
 
     private FakeBookingRepository bookingRepository;
     private FakeShowtimeModuleApi theaterApi;
@@ -389,5 +389,25 @@ class BookingServiceTest {
                 new BigDecimal("-0.01"),
                 ShowtimeState.SCHEDULED
         ));
+    }
+
+    @Test
+    void sortsSeatIdsAscendingForAvailabilityCheckAndPersistence() {
+        theaterApi.setSeats(List.of(
+                new SeatSnapshot(vipSeatId, auditoriumId, "A", 2, SeatKind.VIP),
+                new SeatSnapshot(standardSeatId, auditoriumId, "A", 1, SeatKind.STANDARD)
+        ));
+
+        Booking booking = bookingService.createBooking(
+                userId,
+                showtimeId,
+                List.of(vipSeatId, standardSeatId)
+        );
+
+        assertEquals(List.of(standardSeatId, vipSeatId), bookingRepository.getLastBatchBookedSeatLookupIds());
+        assertEquals(
+                List.of(standardSeatId, vipSeatId),
+                booking.getSeats().stream().map(bookingSeat::getSeatId).toList()
+        );
     }
 }

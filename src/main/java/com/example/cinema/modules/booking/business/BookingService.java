@@ -17,7 +17,7 @@ import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
@@ -54,13 +54,14 @@ public class BookingService {
     @Transactional
     public Booking createBooking(UUID userId, UUID showtimeId, List<UUID> seatIds) {
         validateBookingRequest(userId, showtimeId, seatIds);
+        List<UUID> sortedSeatIds = seatIds.stream().sorted().toList();
 
         ShowtimeMetadata showtime = showtimeModuleApi.lockShowtimeMetadataForBooking(showtimeId);
-        List<SeatSnapshot> seatSnapshots = showtimeModuleApi.getSeatSnapshots(seatIds);
+        List<SeatSnapshot> seatSnapshots = showtimeModuleApi.getSeatSnapshots(sortedSeatIds);
 
         validateShowtime(showtime, showtimeId);
-        validateSeats(showtime, seatSnapshots, seatIds);
-        validateSeatAvailable(seatIds, showtimeId);
+        validateSeats(showtime, seatSnapshots, sortedSeatIds);
+        validateSeatAvailable(sortedSeatIds, showtimeId);
 
         List<bookingSeat> bookingSeats = createBookingSeats(showtime, seatSnapshots);
         BigDecimal totalAmount = getTotalAmount(bookingSeats);
@@ -141,12 +142,12 @@ public class BookingService {
             ShowtimeMetadata showtime,
             List<SeatSnapshot> seatSnapshots
     ) {
-        List<bookingSeat> bookingSeats = new ArrayList<>();
-        for (SeatSnapshot seatSnapshot : seatSnapshots) {
-            BigDecimal price = calculateSeatPrice(showtime.basePrice(), seatSnapshot.type());
-            bookingSeats.add(new bookingSeat(seatSnapshot.seatId(), price));
-        }
-        return bookingSeats;
+        return seatSnapshots.stream()
+                .sorted(Comparator.comparing(SeatSnapshot::seatId))
+                .map(seatSnapshot -> new bookingSeat(
+                        seatSnapshot.seatId(),
+                        calculateSeatPrice(showtime.basePrice(), seatSnapshot.type())))
+                .toList();
     }
 
     private void validateBookingRequest(
