@@ -81,7 +81,8 @@ public class SecurityConfig {
             ObjectMapper objectMapper,
             Environment environment,
             JwtTokenService jwtTokenService,
-            ObjectProvider<AuthRateLimitingFilter> authRateLimitingFilter
+            ObjectProvider<AuthRateLimitingFilter> authRateLimitingFilter,
+            ObjectProvider<JwtRevocationService> jwtRevocationService
     ) throws Exception {
         boolean docsPublic = environment.acceptsProfiles(Profiles.of("local", "test"));
         var paths = PathPatternRequestMatcher.withDefaults();
@@ -130,7 +131,8 @@ public class SecurityConfig {
                     authorize.requestMatchers("/api/v1/admin/**").hasRole("ADMIN");
                     authorize.anyRequest().authenticated();
                 })
-                .addFilterBefore(new JwtAuthenticationFilter(jwtTokenService, authenticationEntryPoint, publicRoutes),
+                .addFilterBefore(new JwtAuthenticationFilter(jwtTokenService, authenticationEntryPoint, publicRoutes,
+                                jwtRevocationService.getIfAvailable(), objectMapper),
                         UsernamePasswordAuthenticationFilter.class)
                 .build();
     }

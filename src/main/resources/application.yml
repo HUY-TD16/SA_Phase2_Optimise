@@ -73,6 +73,8 @@ cinema:
   jwt:
     secret: ${JWT_SECRET:}
     expiration-seconds: ${JWT_EXPIRATION_SECONDS:3600}
+    revocation:
+      enabled: ${JWT_REVOCATION_ENABLED:false}
   observability:
     slow-request-ms: ${SLOW_REQUEST_THRESHOLD_MS:250}
 

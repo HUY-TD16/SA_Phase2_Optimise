@@ -10,6 +10,7 @@ import io.lettuce.core.codec.ByteArrayCodec;
 import io.lettuce.core.api.StatefulRedisConnection;
 import java.time.Duration;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
@@ -28,7 +29,8 @@ class AuthRateLimitConfig {
     }
 
     @Bean(destroyMethod = "close")
-    StatefulRedisConnection<byte[], byte[]> authRateLimitConnection(RedisClient authRateLimitRedisClient) {
+    StatefulRedisConnection<byte[], byte[]> authRateLimitConnection(
+            @Qualifier("authRateLimitRedisClient") RedisClient authRateLimitRedisClient) {
         return authRateLimitRedisClient.connect(ByteArrayCodec.INSTANCE);
     }
 

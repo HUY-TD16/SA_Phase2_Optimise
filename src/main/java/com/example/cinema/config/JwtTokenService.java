@@ -4,11 +4,14 @@ import com.example.cinema.modules.identity.business.AuthenticatedUser;
 import com.example.cinema.modules.identity.business.User;
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.UUID;
+import java.util.HexFormat;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
@@ -55,6 +58,7 @@ public class JwtTokenService {
         Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
         JwtClaimsSet claims = JwtClaimsSet.builder()
                 .subject(user.id().toString())
+                .id(UUID.randomUUID().toString())
                 .claim("role", user.role().name())
                 .issuedAt(now)
                 .expiresAt(now.plusSeconds(expirationSeconds))
@@ -64,6 +68,10 @@ public class JwtTokenService {
     }
 
     public AuthenticatedUser verify(String token) throws JwtException {
+        return verifyDetails(token).user();
+    }
+
+    public VerifiedToken verifyDetails(String token) throws JwtException {
         Jwt jwt = decoder.decode(token);
         String subject = jwt.getSubject();
         UUID userId;
@@ -97,7 +105,28 @@ public class JwtTokenService {
                 || issuedAt.isAfter(now)) {
             throw new BadJwtException("JWT time claims are invalid");
         }
-        return new AuthenticatedUser(userId, role);
+        String tokenId = jwt.getId();
+        if (tokenId == null || tokenId.isBlank()) {
+            // Tokens issued before S2.1 have no jti. A digest preserves revocation for their remaining lifetime.
+            try {
+                tokenId = "legacy:" + HexFormat.of().formatHex(
+                        MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8)));
+            } catch (NoSuchAlgorithmException exception) {
+                throw new IllegalStateException("SHA-256 is unavailable", exception);
+            }
+        }
+        return new VerifiedToken(new AuthenticatedUser(userId, role), tokenId, expiresAt);
+    }
+
+    public record VerifiedToken(AuthenticatedUser user, String tokenId, Instant expiresAt) {
+    }
+
+    public long remainingSeconds(Instant expiresAt) {
+        Duration remaining = Duration.between(clock.instant(), expiresAt);
+        if (remaining.isNegative() || remaining.isZero()) {
+            throw new BadJwtException("JWT has expired");
+        }
+        return Math.max(1, remaining.getSeconds() + (remaining.getNano() > 0 ? 1 : 0));
     }
 
     public long expirationSeconds() {
