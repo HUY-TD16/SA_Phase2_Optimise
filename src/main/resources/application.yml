@@ -30,6 +30,13 @@ spring:
         order_updates: true
 
 cinema:
+  auth:
+    rate-limit:
+      enabled: ${AUTH_RATE_LIMIT_ENABLED:false}
+      capacity: ${AUTH_RATE_LIMIT_CAPACITY:10}
+      period-seconds: ${AUTH_RATE_LIMIT_PERIOD_SECONDS:60}
+      redis-host: ${REDIS_HOST:localhost}
+      redis-port: ${REDIS_PORT:6379}
   movie:
     enabled: true
   theater:

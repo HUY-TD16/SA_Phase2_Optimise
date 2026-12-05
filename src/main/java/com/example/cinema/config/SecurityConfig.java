@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -51,7 +52,8 @@ public class SecurityConfig {
             HttpSecurity http,
             ObjectMapper objectMapper,
             Environment environment,
-            JwtTokenService jwtTokenService
+            JwtTokenService jwtTokenService,
+            ObjectProvider<AuthRateLimitingFilter> authRateLimitingFilter
     ) throws Exception {
         boolean docsPublic = environment.acceptsProfiles(Profiles.of("local", "test"));
         var paths = PathPatternRequestMatcher.withDefaults();
@@ -74,6 +76,10 @@ public class SecurityConfig {
         RequestMatcher publicRoutes = new OrRequestMatcher(publicMatchers);
         AuthenticationEntryPoint authenticationEntryPoint = (request, response, exception) ->
                 writeError(request, response, objectMapper, HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Authentication is required");
+        AuthRateLimitingFilter rateFilter = authRateLimitingFilter.getIfAvailable();
+        if (rateFilter != null) {
+            http.addFilterBefore(rateFilter, UsernamePasswordAuthenticationFilter.class);
+        }
         return http
                 .csrf(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)
