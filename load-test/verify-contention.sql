@@ -17,3 +17,9 @@ SELECT count(*) AS duplicate_groups FROM (
     SELECT showtime_id, seat_id FROM booking_seats
     WHERE released_at IS NULL GROUP BY showtime_id, seat_id HAVING count(*) > 1
 ) duplicates;
+
+-- Soft-delete invariant: cancelled bookings must not keep unreleased seats.
+SELECT count(*) AS unreleased_cancelled_seats
+FROM bookings b JOIN booking_seats bs ON bs.booking_id = b.id
+WHERE b.showtime_id = :'showtime_id'::uuid
+  AND b.status = 'CANCELLED' AND bs.released_at IS NULL;
