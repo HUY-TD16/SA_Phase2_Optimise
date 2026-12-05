@@ -34,6 +34,33 @@ cinema:
     enabled: true
   theater:
     enabled: true
+  cache:
+    l1:
+      enabled: ${CINEMA_CACHE_L1_ENABLED:true}
+      movies-active:
+        ttl: 60s
+        maximum-size: 500
+      movie-detail:
+        ttl: 5m
+        maximum-size: 2000
+      movie-scheduling:
+        ttl: 5m
+        maximum-size: 2000
+      auditorium-active-page:
+        ttl: 5m
+        maximum-size: 200
+      auditorium-seat-layout:
+        ttl: 30m
+        maximum-size: 500
+      showtime-auditorium:
+        ttl: 30m
+        maximum-size: 10000
+      showtimes-by-movie-date:
+        ttl: 30s
+        maximum-size: 2000
+      showtime-detail:
+        ttl: 60s
+        maximum-size: 5000
   jwt:
     secret: ${JWT_SECRET:}
     expiration-seconds: ${JWT_EXPIRATION_SECONDS:3600}

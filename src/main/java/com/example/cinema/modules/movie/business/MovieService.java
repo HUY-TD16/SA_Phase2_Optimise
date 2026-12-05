@@ -1,11 +1,15 @@
 package com.example.cinema.modules.movie.business;
 
+import com.example.cinema.cache.CacheNames;
 import java.time.LocalDate;
 import java.util.UUID;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.Set;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
+import org.springframework.cache.annotation.Caching;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -19,6 +23,7 @@ public class MovieService implements MovieModuleApi {
     }
 
     @Transactional
+    @CacheEvict(cacheNames = CacheNames.MOVIES_ACTIVE, allEntries = true)
     public Movie create(String title, String description, Integer durationMinutes, AgeRating ageRating, LocalDate releaseDate, String posterUrl, MovieStatus status) {
         MovieValidation.validate(title, description, durationMinutes, ageRating, releaseDate, posterUrl, status);
         UUID id = UUID.randomUUID();
@@ -28,6 +33,7 @@ public class MovieService implements MovieModuleApi {
     }
 
     @Transactional(readOnly = true)
+    @Cacheable(cacheNames = CacheNames.MOVIE_DETAIL, key = "#movieId", condition = "#movieId != null", sync = true)
     public Optional<Movie> getById(UUID movieId) {
         if(movieId == null) {
             return Optional.empty();
@@ -36,6 +42,11 @@ public class MovieService implements MovieModuleApi {
     }
 
     @Transactional(readOnly = true)
+    @Cacheable(
+            cacheNames = CacheNames.MOVIES_ACTIVE,
+            key = "#page + ':' + #pageSize + ':' + (#status != null ? #status.name() : 'ALL')",
+            sync = true
+    )
     public MoviePage list(int page, int pageSize, MovieStatus status) {
         MovieValidation.validatePage(page, pageSize);
         return movieRepository.findUndeleted(page, pageSize, status);
@@ -51,6 +62,7 @@ public class MovieService implements MovieModuleApi {
 
     @Override
     @Transactional(readOnly = true)
+    @Cacheable(cacheNames = CacheNames.MOVIE_SCHEDULING, key = "#movieId", condition = "#movieId != null", sync = true)
     public Optional<MovieSnapshot> findMovieForScheduling(UUID movieId) {
         Optional<MovieForShowtime> movieOpt = findForShowtime(movieId);
         if (movieOpt.isEmpty()) {
@@ -61,6 +73,11 @@ public class MovieService implements MovieModuleApi {
     }
 
     @Transactional
+    @Caching(evict = {
+            @CacheEvict(cacheNames = CacheNames.MOVIES_ACTIVE, allEntries = true),
+            @CacheEvict(cacheNames = CacheNames.MOVIE_DETAIL, key = "#movieId", condition = "#movieId != null"),
+            @CacheEvict(cacheNames = CacheNames.MOVIE_SCHEDULING, key = "#movieId", condition = "#movieId != null")
+    })
     public Optional<Movie> update(
             UUID movieId,
             String title,
@@ -115,6 +132,11 @@ public class MovieService implements MovieModuleApi {
     }
 
     @Transactional
+    @Caching(evict = {
+            @CacheEvict(cacheNames = CacheNames.MOVIES_ACTIVE, allEntries = true),
+            @CacheEvict(cacheNames = CacheNames.MOVIE_DETAIL, key = "#movieId", condition = "#movieId != null"),
+            @CacheEvict(cacheNames = CacheNames.MOVIE_SCHEDULING, key = "#movieId", condition = "#movieId != null")
+    })
     public boolean softDelete(UUID movieId) {
         Optional<Movie> movieOpt = movieRepository.findUndeletedByIdForUpdate(movieId);
         if (movieOpt.isEmpty()) {

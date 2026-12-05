@@ -41,6 +41,7 @@ class MovieApiTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper mapper;
     @Autowired JwtTokenService tokens;
+    @Autowired org.springframework.cache.CacheManager cacheManager;
     @MockitoBean(name="jpaMovieRepository") MovieRepository repository;
     @MockitoBean(name="userRepositoryAdapter") UserRepository users;
     final Map<UUID,Movie> rows = new ConcurrentHashMap<>();
@@ -48,6 +49,7 @@ class MovieApiTest {
 
     @BeforeEach
     void setUp() {
+        cacheManager.getCacheNames().forEach(name -> cacheManager.getCache(name).clear());
         rows.clear();
         admin = "Bearer " + tokens.issue(new AuthenticatedUser(UUID.randomUUID(),User.Role.ADMIN));
         when(repository.save(any(Movie.class))).thenAnswer(call -> { Movie movie=call.getArgument(0); rows.put(movie.getId(),movie); return movie; });

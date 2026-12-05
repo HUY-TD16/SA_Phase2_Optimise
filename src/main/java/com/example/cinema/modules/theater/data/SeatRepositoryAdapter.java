@@ -1,5 +1,6 @@
 package com.example.cinema.modules.theater.data;
 
+import com.example.cinema.cache.CacheNames;
 import com.example.cinema.modules.theater.business.Seat;
 import com.example.cinema.modules.theater.business.SeatRepository;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.SeatSnapshot;
@@ -10,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Repository;
 
 @Repository
@@ -51,6 +53,12 @@ class SeatRepositoryAdapter implements SeatRepository {
     }
 
     @Override
+    @Cacheable(
+            cacheNames = CacheNames.AUDITORIUM_SEAT_LAYOUT,
+            key = "#auditoriumId",
+            condition = "#auditoriumId != null",
+            sync = true
+    )
     public List<SeatSnapshot> findSeatSnapshotsByAuditoriumId(UUID auditoriumId) {
         return seatRepository.findSeatSnapshotsByAuditoriumId(auditoriumId);
     }

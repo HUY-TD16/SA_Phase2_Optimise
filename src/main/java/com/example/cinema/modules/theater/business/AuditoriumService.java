@@ -1,5 +1,6 @@
 package com.example.cinema.modules.theater.business;
 
+import com.example.cinema.cache.CacheNames;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -10,6 +11,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.IntStream;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
+import org.springframework.cache.annotation.Caching;
 import org.springframework.transaction.annotation.Transactional;
 
 public class AuditoriumService {
@@ -36,6 +40,10 @@ public class AuditoriumService {
     }
 
     @Transactional
+    @Caching(evict = {
+            @CacheEvict(cacheNames = CacheNames.AUDITORIUM_ACTIVE_PAGE, allEntries = true),
+            @CacheEvict(cacheNames = CacheNames.AUDITORIUM_SEAT_LAYOUT, key = "#result.id()")
+    })
     public Auditorium create(CreateAuditoriumCommand command) {
         String name = command.name().trim();
         if (auditoriumRepository.existsByName(name)) {
@@ -82,6 +90,11 @@ public class AuditoriumService {
     }
 
     @Transactional(readOnly = true)
+    @Cacheable(
+            cacheNames = CacheNames.AUDITORIUM_ACTIVE_PAGE,
+            key = "#page + ':' + #size",
+            sync = true
+    )
     public AuditoriumPage findActivePage(int page, int size) {
         if (page < 0) {
             throw new IllegalArgumentException("page must be greater than or equal to 0");
@@ -115,6 +128,10 @@ public class AuditoriumService {
     }
 
     @Transactional
+    @Caching(evict = {
+            @CacheEvict(cacheNames = CacheNames.AUDITORIUM_ACTIVE_PAGE, allEntries = true),
+            @CacheEvict(cacheNames = CacheNames.AUDITORIUM_SEAT_LAYOUT, key = "#auditoriumId", condition = "#auditoriumId != null")
+    })
     public void softDelete(UUID auditoriumId) {
         Auditorium auditorium = auditoriumRepository.findByIdForUpdate(auditoriumId)
                 .orElseThrow(() -> new AuditoriumNotFoundException(auditoriumId));

@@ -39,10 +39,12 @@ class MoviePostgreSqlTest {
     @Autowired ObjectMapper mapper;
     @Autowired JwtTokenService tokens;
     @Autowired PlatformTransactionManager transactions;
+    @Autowired org.springframework.cache.CacheManager cacheManager;
     String admin;
 
     @BeforeEach
     void setUp() {
+        cacheManager.getCacheNames().forEach(name -> cacheManager.getCache(name).clear());
         jdbc.execute("TRUNCATE TABLE showtimes, seats, auditoriums, movies CASCADE");
         admin="Bearer "+tokens.issue(new AuthenticatedUser(UUID.randomUUID(),User.Role.ADMIN));
     }
