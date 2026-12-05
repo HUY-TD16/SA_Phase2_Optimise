@@ -1,5 +1,6 @@
 package com.example.cinema.modules.booking.business;
 
+import com.example.cinema.cache.BookedSeatCachePort;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi;
 import com.example.cinema.modules.theater.business.ShowtimeNotFoundException;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.SeatKind;
@@ -37,18 +38,21 @@ public class BookingService {
     private final ShowtimeModuleApi showtimeModuleApi;
     private final Clock clock;
     private final TransactionOperations transactionOperations;
+    private final BookedSeatCachePort bookedSeatCache;
 
     @Autowired
     public BookingService(
             BookingRepository bookingRepository,
             ShowtimeModuleApi showtimeModuleApi,
-            ObjectProvider<TransactionOperations> transactionOperationsProvider
+            ObjectProvider<TransactionOperations> transactionOperationsProvider,
+            ObjectProvider<BookedSeatCachePort> bookedSeatCacheProvider
     ) {
         this(
                 bookingRepository,
                 showtimeModuleApi,
                 Clock.systemUTC(),
-                transactionOperationsProvider.getIfAvailable(TransactionOperations::withoutTransaction)
+                transactionOperationsProvider.getIfAvailable(TransactionOperations::withoutTransaction),
+                bookedSeatCacheProvider.getIfAvailable(() -> BookedSeatCachePort.NO_OP)
         );
     }
 
@@ -57,7 +61,8 @@ public class BookingService {
             ShowtimeModuleApi showtimeModuleApi,
             Clock clock
     ) {
-        this(bookingRepository, showtimeModuleApi, clock, TransactionOperations.withoutTransaction());
+        this(bookingRepository, showtimeModuleApi, clock,
+                TransactionOperations.withoutTransaction(), BookedSeatCachePort.NO_OP);
     }
 
     public BookingService(
@@ -66,12 +71,23 @@ public class BookingService {
             Clock clock,
             TransactionOperations transactionOperations
     ) {
+        this(bookingRepository, showtimeModuleApi, clock, transactionOperations, BookedSeatCachePort.NO_OP);
+    }
+
+    public BookingService(
+            BookingRepository bookingRepository,
+            ShowtimeModuleApi showtimeModuleApi,
+            Clock clock,
+            TransactionOperations transactionOperations,
+            BookedSeatCachePort bookedSeatCache
+    ) {
         this.bookingRepository = bookingRepository;
         this.showtimeModuleApi = showtimeModuleApi;
         this.clock = clock;
         this.transactionOperations = transactionOperations != null
                 ? transactionOperations
                 : TransactionOperations.withoutTransaction();
+        this.bookedSeatCache = bookedSeatCache != null ? bookedSeatCache : BookedSeatCachePort.NO_OP;
     }
 
     public Booking createBooking(UUID userId, UUID showtimeId, List<UUID> seatIds) {
@@ -159,11 +175,12 @@ public class BookingService {
         return availability;
     }
 
-    @Transactional(readOnly = true)
     public SeatAvailabilitySummary getSeatAvailabilitySummary(UUID showtimeId) {
         List<SeatSnapshot> seats = showtimeModuleApi.findShowtimeSeats(showtimeId)
                 .orElseThrow(() -> new ShowtimeNotFoundException(showtimeId));
-        Set<UUID> bookedSeats = bookingRepository.findBookedSeatIdSet(showtimeId);
+        Set<UUID> bookedSeats = bookedSeatCache.getOrLoad(
+                showtimeId,
+                () -> bookingRepository.findBookedSeatIdSet(showtimeId));
         return new SeatAvailabilitySummary(seats, bookedSeats);
     }
 
