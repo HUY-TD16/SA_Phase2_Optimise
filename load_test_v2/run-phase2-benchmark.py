@@ -72,10 +72,19 @@ def snap_prom(base_url):
     for ln in text.splitlines():
         if not ln or ln.startswith("#"):
             continue
-        parts = ln.split()
-        if len(parts) < 2:
+        # Label values may contain spaces (e.g. JVM name="OpenJDK Runtime").
+        # Match the complete sample name/labels before reading its numeric value.
+        sample = re.fullmatch(
+            r'([a-zA-Z_:][a-zA-Z0-9_:]*(?:\{(?:[^"\\}]|"(?:\\.|[^"\\])*")*\})?)\s+([^\s]+)(?:\s+.*)?',
+            ln.strip(),
+        )
+        if sample is None:
             continue
-        k, val = parts[0], float(parts[1])
+        k = sample.group(1)
+        try:
+            val = float(sample.group(2))
+        except ValueError:
+            continue
         if k.startswith("jvm_gc_pause_seconds_count"): m["gcCount"] += val
         elif k.startswith("jvm_gc_pause_seconds_sum"): m["gcSum"] += val
         elif k.startswith("hikaricp_connections_timeout_total"): m["hikariTimeout"] += val
