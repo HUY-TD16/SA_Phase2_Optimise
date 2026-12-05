@@ -80,6 +80,11 @@ src/main/resources/
 
 ```powershell
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+Điền `JWT_SECRET` trong `.env` bằng giá trị ngẫu nhiên ít nhất 32 byte trước khi chạy. Nếu có frontend khác origin, điền `CORS_ALLOWED_ORIGINS` bằng danh sách origin ngăn cách bởi dấu phẩy.
+
+```powershell
 docker compose up --build -d
 docker compose ps
 ```
@@ -105,6 +110,7 @@ Khởi động PostgreSQL trước, sau đó chạy profile `local`:
 
 ```powershell
 docker compose up -d --wait db
+$env:JWT_SECRET = '<giá trị ngẫu nhiên ít nhất 32 byte>'
 .\mvnw.cmd spring-boot:run '-Dspring-boot.run.profiles=local'
 ```
 

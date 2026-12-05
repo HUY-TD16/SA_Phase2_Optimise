@@ -30,6 +30,8 @@ spring:
         order_updates: true
 
 cinema:
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:}
   auth:
     rate-limit:
       enabled: ${AUTH_RATE_LIMIT_ENABLED:false}

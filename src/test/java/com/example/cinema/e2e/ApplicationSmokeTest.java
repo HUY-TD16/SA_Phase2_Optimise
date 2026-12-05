@@ -320,7 +320,7 @@ class ApplicationSmokeTest {
                     {"a".repeat(51), "password1"},
                     {"bad name", "password1"},
                     {"valid-user", "1234567"},
-                    {"valid-user", "x".repeat(17)}
+                    {"valid-user", "x".repeat(129)}
             }) {
                 ResponseEntity<JsonNode> response = restTemplate.postForEntity(
                         path, Map.of("username", fields[0], "password", fields[1]), JsonNode.class);

@@ -57,8 +57,8 @@ class IdentityServiceTest {
     }
 
     @Test
-    void registerRejectsPasswordsOutsideEightToSixteenCharacters() {
-        for (String password : List.of("1234567", "12345678901234567")) {
+    void registerRejectsPasswordsOutsideEightTo128Characters() {
+        for (String password : List.of("1234567", "x".repeat(129))) {
             assertThatThrownBy(() -> identityService.register("alice", password))
                     .isInstanceOf(InvalidRegistrationException.class);
         }

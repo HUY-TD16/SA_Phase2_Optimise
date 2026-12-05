@@ -12,6 +12,8 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @AutoConfigureMockMvc
@@ -21,6 +23,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "cinema.movie.enabled=false",
         "cinema.theater.enabled=false",
         "cinema.booking.enabled=false",
+        "cinema.cors.allowed-origins=https://frontend.example.test",
         "cinema.jwt.secret=test-only-jwt-secret-for-production-profile-test",
         "cinema.jwt.expiration-seconds=3600"
 })
@@ -45,5 +48,24 @@ class ProductionDocsSecurityTest {
     @Test
     void demoAdminSeederIsNotLoadedInProduction() {
         org.assertj.core.api.Assertions.assertThat(applicationContext.getBeansOfType(DemoAdminSeeder.class)).isEmpty();
+    }
+
+    @Test
+    void setsSecurityHeadersAndOnlyAllowsConfiguredCorsOrigin() throws Exception {
+        mockMvc.perform(get("/api/v1/movies").secure(true))
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(header().string("X-Frame-Options", "DENY"))
+                .andExpect(header().exists("Content-Security-Policy"))
+                .andExpect(header().exists("Strict-Transport-Security"));
+
+        mockMvc.perform(options("/api/v1/auth/login")
+                        .header("Origin", "https://frontend.example.test")
+                        .header("Access-Control-Request-Method", "POST"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "https://frontend.example.test"));
+        mockMvc.perform(options("/api/v1/auth/login")
+                        .header("Origin", "https://untrusted.example.test")
+                        .header("Access-Control-Request-Method", "POST"))
+                .andExpect(status().isForbidden());
     }
 }

@@ -66,7 +66,7 @@ async function main() {
     };
     const adminToken = process.env.ADMIN_TOKEN || (await api('POST', '/api/v1/auth/login', adminCreds)).accessToken;
 
-    // Register 1 template user via API so Spring generates the exact BCrypt hash
+    // Register 1 template user via API so Spring generates the configured password hash
     const tpl = await api('POST', '/api/v1/auth/register', { username: `${PREFIX}-tpl`, password: PASSWORD }, null, [201]);
     const pg = parsePgEnv();
     const pwHash = psql(pg, `SELECT password_hash FROM users WHERE id = '${tpl.id}'::uuid;`).replace(/'/g, "''");
