@@ -10,6 +10,9 @@ spring:
     banner-mode: off
 
 cinema:
+  cache:
+    l2:
+      enabled: false
   jwt:
     secret: test-only-jwt-secret-not-for-any-other-environment
     expiration-seconds: 3600

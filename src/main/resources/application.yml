@@ -17,6 +17,12 @@ spring:
       pool-name: cinema-hikari
   flyway:
     enabled: true
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: ${REDIS_TIMEOUT:300ms}
+      connect-timeout: ${REDIS_CONNECT_TIMEOUT:300ms}
   jpa:
     open-in-view: false
     hibernate:
@@ -61,6 +67,23 @@ cinema:
       showtime-detail:
         ttl: 60s
         maximum-size: 5000
+    l2:
+      enabled: ${CINEMA_CACHE_L2_ENABLED:true}
+      key-prefix: cinema:cache:v1
+      ttl-jitter-ratio: 0.2
+      circuit-breaker-open-duration: 5s
+      stampede-lock-ttl: 3s
+      stampede-wait-retries: 3
+      stampede-wait-backoff-ms: 35
+      movies-active-ttl: 120s
+      movie-detail-ttl: 10m
+      movie-scheduling-ttl: 10m
+      auditorium-active-page-ttl: 10m
+      auditorium-seat-layout-ttl: 60m
+      showtime-auditorium-ttl: 60m
+      showtimes-by-movie-date-ttl: 90s
+      showtime-detail-ttl: 120s
+      booked-seats-ttl: 60s
   jwt:
     secret: ${JWT_SECRET:}
     expiration-seconds: ${JWT_EXPIRATION_SECONDS:3600}
@@ -78,6 +101,9 @@ server:
     include-stacktrace: never
 
 management:
+  health:
+    redis:
+      enabled: ${CINEMA_REDIS_HEALTH_ENABLED:false}
   endpoints:
     web:
       exposure:
