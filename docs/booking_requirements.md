@@ -16,12 +16,12 @@ Booking chỉ gọi public business contract của Theater là `ShowtimeModuleAp
 
 Nguồn chuẩn: [theater_booking_contract.md](theater_booking_contract.md). Các record `ShowtimeSnapshot` và `SeatSnapshot` nằm trong `ShowtimeModuleApi`.
 
-- Showtime snapshot có `showtimeId`, `auditoriumId`, `startsAt`, `basePrice`, `status`, `seats`.
+- Showtime metadata nhẹ (`ShowtimeMetadata`) gồm `showtimeId`, `auditoriumId`, `startsAt`, `basePrice`, `status` (không nạp danh sách ghế cả phòng); `ShowtimeSnapshot` bổ sung `seats` chỉ dùng cho luồng đọc sơ đồ ghế.
 - Seat snapshot có `seatId`, `auditoriumId`, `rowLabel`, `seatNumber`, `type`.
-- Tạo booking gọi `lockShowtimeForBooking` trong transaction để giữ khóa hàng suất đến commit. Hai truy vấn chỉ đọc là `getShowtimeSnapshot`/`findShowtime`.
+- Tạo booking gọi `lockShowtimeMetadataForBooking` (`PESSIMISTIC_READ` / `SELECT ... FOR SHARE`) trong transaction để cho phép nhiều khách đặt ghế khác nhau chạy song song nhưng vẫn loại trừ thao tác hủy suất (`PESSIMISTIC_WRITE`). Hai truy vấn chỉ đọc là `getShowtimeMetadata` và `findShowtime`.
 - `getSeatSnapshots` trả ghế tồn tại trong tập yêu cầu; Booking từ chối nếu thiếu/thừa/trùng ID hoặc sai phòng.
-- Booking triển khai port Theater `ShowtimeCancellationGuard` và endpoint công khai `GET /api/v1/showtimes/{id}/seats`.
-- Trạng thái xác nhận hiện suy ra từ booking còn tồn tại, độc lập với `payment_status`. Khi triển khai hủy mềm, repository Booking phải lọc `CONFIRMED` và ghế chưa giải phóng như SPEC.
+- Booking triển khai port Theater `ShowtimeCancellationGuard` (chỉ tính các booking `CONFIRMED`) và endpoint công khai `GET /api/v1/showtimes/{id}/seats` (chỉ tính các ghế có `released_at IS NULL`).
+- Sau khi tạo hoặc hủy booking thành công trong transaction, Booking phát Spring Domain Events (`BookingCreatedEvent`, `BookingCancelledEvent`) qua `ApplicationEventPublisher` để tầng Cache đồng bộ theo `AFTER_COMMIT` mà không tạo phụ thuộc chéo.
 
 Trình tự tạo booking ở mục 6.1 đã được cập nhật theo implementation hiện tại.
 
@@ -36,7 +36,7 @@ Trình tự tạo booking ở mục 6.1 đã được cập nhật theo implemen
 - `showtimeId`: suất được đặt.
 - Danh sách `BookingSeat`.
 - `totalAmount`: tổng tiền chốt tại lúc tạo booking.
-- Theo SPEC cần bổ sung trạng thái booking, mã booking và thời gian hủy; persistence hiện đã có thời gian tạo và `payment_status`.
+- `bookingCode`: mã đặt vé duy nhất (`BK-...`), `status` (`CONFIRMED`/`CANCELLED`), `paymentStatus`, `createdAt`, `cancelledAt`.
 
 **Quy tắc:**
 
@@ -58,7 +58,7 @@ Trình tự tạo booking ở mục 6.1 đã được cập nhật theo implemen
 - Giá phải dùng `BigDecimal`.
 - Giá có scale 2 và làm tròn `HALF_UP`.
 - Không lưu loại ghế hoặc giá gốc nếu chúng không cần cho lịch sử giao dịch; giá chốt là bắt buộc.
-- Persistence hiện lưu `bookingId`, `showtimeId` và ID ghế. `releasedAt` thuộc yêu cầu hủy mềm, chưa được triển khai.
+- Persistence lưu `bookingId`, `showtimeId`, `seatId`, `price` và `releasedAt` (nullable, được gán timestamp khi hủy mềm).
 
 ## 5. `BookingRepository`
 
@@ -74,8 +74,7 @@ Trình tự tạo booking ở mục 6.1 đã được cập nhật theo implemen
 
 - Business service chỉ gọi interface này.
 - Unit test dùng fake repository; fake có thể giữ booking trong biến hoặc map trong phạm vi test.
-- Tầng `booking/data` hiện triển khai interface bằng JPA/PostgreSQL.
-- Yêu cầu còn lại: chuyển vi phạm ràng buộc duy nhất ghế thành lỗi `409 SEAT_ALREADY_BOOKED` theo SPEC.
+- Tầng `booking/data` triển khai interface bằng JPA/PostgreSQL, gọi `flush()` trong `save()` và dịch vi phạm partial unique index `uq_active_booking_seat` thành `SeatAlreadyBookedException` → HTTP `409 Conflict` (`SEAT_ALREADY_BOOKED` chuẩn `ErrorResponse`).
 
 ## 6. `BookingService`
 
@@ -91,20 +90,17 @@ Trình tự tạo booking ở mục 6.1 đã được cập nhật theo implemen
 
 **Đầu vào:**
 
-- `userId`: theo SPEC phải lấy từ security context; controller hiện vẫn nhận từ request. Unit test truyền trực tiếp.
+- `userId`: lấy từ `@AuthenticationPrincipal UUID userId` trong `SecurityContext` tại `BookingController` (không nhận từ request body). Unit test truyền trực tiếp.
 - `showtimeId`: do khách chọn.
 - `seatIds`: do khách chọn.
 
 **Trình tự bắt buộc:**
 
-1. Gọi `validateBookingRequest`.
-2. Gọi `lockShowtimeForBooking` một lần cho suất và `getSeatSnapshots` một lần cho danh sách ghế trong cùng transaction.
-3. Gọi `validateShowtime`.
-4. Kiểm tra tập ID ghế, phòng và sơ đồ của suất; kiểm tra ghế chưa được đặt trong repository Booking, rồi tạo BookingSeat cho từng ghế hợp lệ.
-5. Cộng giá từng ghế để tính `totalAmount`.
-6. Tạo đối tượng Booking với user, suất, các BookingSeat và tổng tiền.
-7. Gọi `BookingRepository.save` đúng một lần.
-8. Trả booking đã lưu.
+1. Ngoài transaction: gọi `validateBookingRequest`, sắp xếp `seatIds` tăng dần cố định (chống deadlock), gọi `getSeatSnapshots(sortedSeatIds)` và kiểm tra hợp lệ tập ghế.
+2. Trong transaction (`TransactionOperations`): gọi `lockShowtimeMetadataForBooking(showtimeId)` (`FOR SHARE`), gọi `validateShowtime`, đối chiếu `auditoriumId` của từng ghế với suất chiếu, kiểm tra ghế trống bằng 1 truy vấn batch `findBookedSeatIds(showtimeId, sortedSeatIds)` ($O(1)$).
+3. Tạo `BookingSeat` theo thứ tự `seatId` tăng dần, tính giá từng ghế và `totalAmount`.
+4. Tạo đối tượng `Booking` (`CONFIRMED`, sinh `bookingCode`), gọi `BookingRepository.save` đúng một lần và phát `BookingCreatedEvent`.
+5. Trả booking đã lưu.
 
 **Không được làm:**
 
@@ -126,7 +122,7 @@ Trình tự tạo booking ở mục 6.1 đã được cập nhật theo implemen
 - Không có phần tử null.
 - Không có seat ID trùng trong cùng request.
 
-**Kết quả khi sai:** không lưu booking. Implementation hiện ném `IllegalArgumentException`, được `BookingExceptionHandler` ánh xạ về HTTP 400; chuẩn hóa lỗi validation theo SPEC là phần còn cần hoàn thiện.
+**Kết quả khi sai:** không lưu booking. `IllegalArgumentException` được `BookingExceptionHandler` ánh xạ về HTTP `422 Unprocessable Entity` (`VALIDATION_ERROR` chuẩn JSON `ErrorResponse`).
 
 ### 6.3. `validateShowtime(showtimeSnapshot, requestedShowtimeId)`
 
@@ -150,7 +146,7 @@ Trình tự tạo booking ở mục 6.1 đã được cập nhật theo implemen
 **Phải kiểm tra:**
 
 - Danh sách trả về có đủ các ID ghế được yêu cầu, không thừa, không thiếu, không trùng.
-- ID phòng của ghế bằng ID phòng của suất; ID ghế phải có trong sơ đồ `ShowtimeSnapshot.seats`.
+- ID phòng của ghế bằng `ShowtimeMetadata.auditoriumId()` (không cần tải toàn bộ sơ đồ ghế của phòng chiếu).
 - Loại ghế tồn tại và thuộc một trong hai loại hỗ trợ: `STANDARD` hoặc `VIP`.
 
 **Kết quả:** chỉ sau khi danh sách ghế hợp lệ mới tạo BookingSeat và tính giá cho từng ghế.
@@ -176,13 +172,12 @@ Trình tự tạo booking ở mục 6.1 đã được cập nhật theo implemen
 - Chuẩn hóa kết quả về scale 2, `HALF_UP`.
 - Không tính lại từ Theater sau khi Booking đã được tạo.
 
-## 7. Transaction và cạnh tranh ghế
+## 7. Transaction, cạnh tranh ghế và hủy mềm
 
-`createBooking` đã được đánh dấu `@Transactional`: lưu Booking và toàn bộ BookingSeat thành công hoặc thất bại cùng nhau. Booking gọi `lockShowtimeForBooking` để giữ khóa hàng suất đến hết transaction; hủy suất dùng cùng khóa để không thể vừa hủy vừa đặt vé thành công.
-
-Migration V6 hiện có unique constraint `uq_booking_seat_per_showtime` trên `(showtime_id, seat_id)`. Booking còn lưu thì ghế vẫn được giữ; luồng `deleteBooking` hiện xóa vật lý booking cùng các ghế. Chưa có `released_at` hoặc partial unique index cho hủy mềm.
-
-Theo SPEC, khi triển khai hủy mềm phải bổ sung `released_at`, partial unique index cho ghế chưa giải phóng và chuyển lỗi trùng ghế thành `409 SEAT_ALREADY_BOOKED`.
+- `createBooking` thu hẹp ranh giới transaction bằng `TransactionOperations`: chỉ giữ khóa `FOR SHARE` (`lockShowtimeMetadataForBooking`), kiểm tra suất/ghế batch ($O(1)$), lưu `Booking` + `BookingSeat` và phát `BookingCreatedEvent` bên trong transaction. Danh sách `seatIds` luôn được sắp xếp tăng dần để triệt tiêu deadlock.
+- Migration `V9` bổ sung `booking_code`, `status`, `cancelled_at`, `released_at` và thay ràng buộc tĩnh cũ bằng Partial Unique Index `uq_active_booking_seat ON booking_seats (showtime_id, seat_id) WHERE released_at IS NULL`.
+- `cancelBooking` khóa dòng booking bằng `PESSIMISTIC_WRITE` (`findByIdAndUserIdForUpdate` / `findByIdForUpdate`), chặn hủy lại booking đã `CANCELLED`, chặn hủy khi còn dưới 30 phút trước `startsAt` (`422 BOOKING_CANNOT_BE_CANCELLED`), chuyển `status = CANCELLED`, cập nhật `released_at` cho các ghế trong cùng transaction và phát `BookingCancelledEvent`. Ghế sau khi giải phóng có thể được đặt lại ngay lập tức.
+- Migration `V11` bổ sung các index tối ưu cho guard hủy suất và phân trang/lọc Admin (`idx_bookings_showtime_confirmed`, `idx_bookings_created_at_desc`, `idx_bookings_status_created_at`).
 
 ## 8. Unit test bắt buộc
 
@@ -210,16 +205,15 @@ Phải có các test:
 
 ### Đã có
 
-- Business logic đặt 1–8 ghế, đối chiếu phòng và tính giá bằng snapshot Theater.
-- Controller tạo/xem booking, JPA entity, repository PostgreSQL và Flyway migration.
-- Unique constraint ghế theo suất; transaction và khóa suất khi tạo booking.
-- Endpoint Guest xem ghế `AVAILABLE`/`BOOKED` và guard ngăn hủy suất có booking xác nhận.
-- Unit test và integration test Theater–Booking; test đặt vé đồng thời với hủy suất.
+- Business logic đặt 1–8 ghế, sắp xếp `seatIds` tăng dần chống deadlock, đối chiếu phòng bằng `ShowtimeMetadata` nhẹ (không nạp ghế cả phòng) và tính giá bằng `BigDecimal`.
+- Lấy `userId` từ `@AuthenticationPrincipal` (SecurityContext), kiểm tra quyền `Owner/Admin` trên `GET`/`DELETE /api/v1/bookings/{id}`.
+- Khóa chia sẻ `FOR SHARE` (`PESSIMISTIC_READ`) cho đặt vé, ranh giới transaction tinh gọn (`TransactionOperations`), kiểm tra ghế trống batch `IN` ($O(1)$).
+- Hủy mềm (`CONFIRMED`/`CANCELLED`, `bookingCode`, `cancelled_at`, `released_at`, partial unique index `uq_active_booking_seat`), khóa `PESSIMISTIC_WRITE` khi hủy và quy tắc chặn hủy `< 30 phút` trước giờ chiếu.
+- Chuẩn hóa toàn bộ lỗi JSON `ErrorResponse` (`409 SEAT_ALREADY_BOOKED`, `422 BOOKING_CANNOT_BE_CANCELLED`, `404 BOOKING_NOT_FOUND` / `SHOWTIME_NOT_FOUND`, `422 VALIDATION_ERROR`) và Response Envelope `{ data }` / `{ data, pagination, meta }`.
+- DTO Projection & phân trang $O(1)$ cho `GET /api/v1/bookings`, `GET /api/v1/bookings/me`, và API Admin `GET /api/v1/admin/bookings` (lọc `status`, `userId`, `showtimeId`) kèm Migration `V11`.
+- Phát Spring Domain Events (`BookingCreatedEvent`, `BookingCancelledEvent`) cho đồng bộ Cache `AFTER_COMMIT`.
+- Unit tests, controller tests, `ArchitectureTest` và integration tests trên PostgreSQL 17 Testcontainers (đồng thời tranh ghế, đặt chéo, rollback nhóm ghế, query-count $O(1)$); kiểm thử tải Phase 2 dùng bộ `load_test_v2/`.
 
-### Còn cần hoàn thiện theo SPEC
+### Còn cần hoàn thiện theo kế hoạch Phase 2
 
-- Lấy `userId` từ principal đã xác thực và kiểm tra ownership; controller hiện dùng `userId` do client gửi.
-- Hủy mềm booking qua HTTP, trạng thái `CONFIRMED`/`CANCELLED`, thời hạn hủy 30 phút, `released_at` và partial unique index.
-- Mã booking và endpoint Admin xem mọi booking theo SPEC.
-- Chuẩn hóa response/error mapping của Booking, gồm `409 SEAT_ALREADY_BOOKED` và lỗi validation.
-- Integration test riêng cho hai khách đồng thời đặt cùng một ghế; test đặt vé–hủy suất hiện có không thay thế tình huống này.
+- Tính lũy thừa (`Idempotency-Key` + SHA-256 request fingerprint, Migration `V10`, Task **B5**).
