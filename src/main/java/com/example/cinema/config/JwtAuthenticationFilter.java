@@ -74,7 +74,17 @@ final class JwtAuthenticationFilter extends OncePerRequestFilter {
                 throw new BadCredentialsException("Bearer token has been revoked");
             }
             user = token.user();
-        } catch (JwtException | BadCredentialsException exception) {
+        } catch (JwtException exception) {
+            if (publicRoutes.matches(request)) {
+                SecurityContextHolder.clearContext();
+                chain.doFilter(request, response);
+                return;
+            }
+            SecurityContextHolder.clearContext();
+            authenticationEntryPoint.commence(request, response,
+                    new BadCredentialsException("Bearer token is invalid", exception));
+            return;
+        } catch (BadCredentialsException exception) {
             SecurityContextHolder.clearContext();
             authenticationEntryPoint.commence(request, response,
                     new BadCredentialsException("Bearer token is invalid", exception));

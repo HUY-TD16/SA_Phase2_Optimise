@@ -9,6 +9,7 @@ import com.tngtech.archunit.lang.ConditionEvents;
 import com.tngtech.archunit.lang.SimpleConditionEvent;
 import com.tngtech.archunit.junit.AnalyzeClasses;
 import com.tngtech.archunit.junit.ArchTest;
+import java.util.Set;
 
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
@@ -18,6 +19,12 @@ import static com.tngtech.archunit.library.dependencies.SlicesRuleDefinition.sli
 class ArchitectureTest {
 
     private static final String MODULE_ROOT = "com.example.cinema.modules.";
+    private static final Set<String> EXPORTED_BUSINESS_CONTRACTS = Set.of(
+            MODULE_ROOT + "movie.business.MovieModuleApi",
+            MODULE_ROOT + "theater.business.ShowtimeModuleApi",
+            MODULE_ROOT + "theater.business.ShowtimeCancellationGuard",
+            MODULE_ROOT + "theater.business.ShowtimeNotFoundException",
+            MODULE_ROOT + "theater.business.ShowtimeHasBookingsException");
 
     // The initial skeleton has no module classes; these rules activate as classes are added.
     @ArchTest
@@ -59,6 +66,26 @@ class ArchitectureTest {
             }).allowEmptyShould(true);
 
     @ArchTest
+    static final ArchRule modules_use_only_exposed_business_contracts_across_boundaries = classes()
+            .that().resideInAPackage("..modules..")
+            .should(new ArchCondition<>("depend on another module only through exposed business contracts") {
+                @Override
+                public void check(JavaClass source, ConditionEvents events) {
+                    String sourceModule = moduleName(source.getPackageName());
+                    for (Dependency dependency : source.getDirectDependenciesFromSelf()) {
+                        JavaClass target = dependency.getTargetClass();
+                        String targetModule = moduleName(target.getPackageName());
+                        if (sourceModule != null && targetModule != null && !sourceModule.equals(targetModule)
+                                && target.getPackageName().startsWith(MODULE_ROOT + targetModule + ".business")
+                                && !isExposedBusinessContract(target)) {
+                            events.add(SimpleConditionEvent.violated(source,
+                                    source.getName() + " depends on internal business class " + target.getName()));
+                        }
+                    }
+                }
+            }).allowEmptyShould(true);
+
+    @ArchTest
     static final ArchRule modules_do_not_form_cycles = slices()
             .matching(MODULE_ROOT + "(*)..")
             .should().beFreeOfCycles().allowEmptyShould(true);
@@ -78,5 +105,11 @@ class ArchitectureTest {
         return parts.length >= 2 && (parts[1].equals("api") || parts[1].equals("data"))
                 ? parts[0]
                 : null;
+    }
+
+    private static boolean isExposedBusinessContract(JavaClass target) {
+        String name = target.getName();
+        return EXPORTED_BUSINESS_CONTRACTS.stream().anyMatch(contract ->
+                name.equals(contract) || name.startsWith(contract + "$") || name.startsWith(contract + "."));
     }
 }

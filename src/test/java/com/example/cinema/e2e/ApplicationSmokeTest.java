@@ -3,10 +3,14 @@ package com.example.cinema.e2e;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.example.cinema.config.DemoAdminSeeder;
 import com.example.cinema.config.JwtTokenService;
+import com.example.cinema.modules.booking.api.BookingController;
+import com.example.cinema.modules.booking.business.BookingRepository;
+import com.example.cinema.modules.booking.business.BookingService;
 import com.example.cinema.modules.identity.api.LoginResponse;
 import com.example.cinema.modules.identity.business.AuthenticatedUser;
 import com.example.cinema.modules.identity.business.User;
 import com.example.cinema.modules.identity.business.UserRepository;
+import com.example.cinema.modules.theater.business.ShowtimeModuleApi;
 import com.nimbusds.jose.proc.SecurityContext;
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import jakarta.validation.Valid;
@@ -66,7 +70,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
                 "management.endpoint.health.group.readiness.include=readinessState",
                 "cinema.movie.enabled=false",
                 "cinema.theater.enabled=false",
-                "cinema.booking.enabled=false"
+                "cinema.booking.enabled=true"
         }
 )
 @ActiveProfiles("test")
@@ -75,6 +79,12 @@ class ApplicationSmokeTest {
 
     @MockitoBean(name = "userRepositoryAdapter")
     private UserRepository userRepository;
+
+    @MockitoBean(name = "bookingRepositoryAdapter")
+    private BookingRepository bookingRepository;
+
+    @MockitoBean
+    private ShowtimeModuleApi showtimeModuleApi;
 
     @Autowired
     private PasswordEncoder passwordEncoder;
@@ -107,6 +117,23 @@ class ApplicationSmokeTest {
     @Test
     void demoAdminSeederIsEnabledInTestProfileWithoutDemoSettings() {
         assertThat(applicationContext.getBeansOfType(DemoAdminSeeder.class)).hasSize(1);
+    }
+
+    @Test
+    void bookingModuleStartsAndServesAuthenticatedRequests() {
+        assertThat(applicationContext.getBeansOfType(BookingService.class)).hasSize(1);
+        assertThat(applicationContext.getBeansOfType(BookingController.class)).hasSize(1);
+
+        UUID userId = UUID.randomUUID();
+        when(bookingRepository.findAllByUserId(userId)).thenReturn(List.of());
+        ResponseEntity<JsonNode> response = restTemplate.exchange(
+                "/api/v1/bookings", HttpMethod.GET,
+                new HttpEntity<>(bearerHeaders(userId, User.Role.CUSTOMER)), JsonNode.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).isNotNull();
+        assertThat(response.getBody().isArray()).isTrue();
+        assertThat(response.getBody().size()).isZero();
     }
 
     @Test
