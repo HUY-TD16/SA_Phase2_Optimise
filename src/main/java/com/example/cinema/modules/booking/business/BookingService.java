@@ -1,5 +1,7 @@
 package com.example.cinema.modules.booking.business;
 
+import com.example.cinema.modules.booking.business.event.BookingCancelledEvent;
+import com.example.cinema.modules.booking.business.event.BookingCreatedEvent;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi;
 import com.example.cinema.modules.theater.business.ShowtimeNotFoundException;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.SeatKind;
@@ -10,6 +12,7 @@ import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeSta
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionOperations;
@@ -35,22 +38,27 @@ public class BookingService {
     private static final BigDecimal VIP_MULTIPLIER = new BigDecimal("1.20");
     private static final Duration CANCELLATION_CUTOFF = Duration.ofMinutes(30);
 
+    private static final ApplicationEventPublisher NO_OP_EVENT_PUBLISHER = event -> {};
+
     private final BookingRepository bookingRepository;
     private final ShowtimeModuleApi showtimeModuleApi;
     private final Clock clock;
     private final TransactionOperations transactionOperations;
+    private final ApplicationEventPublisher eventPublisher;
 
     @Autowired
     public BookingService(
             BookingRepository bookingRepository,
             ShowtimeModuleApi showtimeModuleApi,
-            ObjectProvider<TransactionOperations> transactionOperationsProvider
+            ObjectProvider<TransactionOperations> transactionOperationsProvider,
+            ApplicationEventPublisher eventPublisher
     ) {
         this(
                 bookingRepository,
                 showtimeModuleApi,
                 Clock.systemUTC(),
-                transactionOperationsProvider.getIfAvailable(TransactionOperations::withoutTransaction)
+                transactionOperationsProvider.getIfAvailable(TransactionOperations::withoutTransaction),
+                eventPublisher
         );
     }
 
@@ -59,7 +67,7 @@ public class BookingService {
             ShowtimeModuleApi showtimeModuleApi,
             Clock clock
     ) {
-        this(bookingRepository, showtimeModuleApi, clock, TransactionOperations.withoutTransaction());
+        this(bookingRepository, showtimeModuleApi, clock, TransactionOperations.withoutTransaction(), NO_OP_EVENT_PUBLISHER);
     }
 
     public BookingService(
@@ -68,12 +76,23 @@ public class BookingService {
             Clock clock,
             TransactionOperations transactionOperations
     ) {
+        this(bookingRepository, showtimeModuleApi, clock, transactionOperations, NO_OP_EVENT_PUBLISHER);
+    }
+
+    public BookingService(
+            BookingRepository bookingRepository,
+            ShowtimeModuleApi showtimeModuleApi,
+            Clock clock,
+            TransactionOperations transactionOperations,
+            ApplicationEventPublisher eventPublisher
+    ) {
         this.bookingRepository = bookingRepository;
         this.showtimeModuleApi = showtimeModuleApi;
         this.clock = clock;
         this.transactionOperations = transactionOperations != null
                 ? transactionOperations
                 : TransactionOperations.withoutTransaction();
+        this.eventPublisher = eventPublisher != null ? eventPublisher : NO_OP_EVENT_PUBLISHER;
     }
 
     public Booking createBooking(UUID userId, UUID showtimeId, List<UUID> seatIds) {
@@ -94,7 +113,15 @@ public class BookingService {
             BigDecimal totalAmount = getTotalAmount(bookingSeats);
 
             Booking booking = new Booking(userId, showtimeId, bookingSeats, totalAmount);
-            return bookingRepository.save(booking);
+            Booking saved = bookingRepository.save(booking);
+            eventPublisher.publishEvent(new BookingCreatedEvent(
+                    saved.getBookingId(),
+                    saved.getShowtimeId(),
+                    saved.getUserId(),
+                    sortedSeatIds,
+                    clock.instant()
+            ));
+            return saved;
         });
     }
 
@@ -138,6 +165,16 @@ public class BookingService {
         }
 
         bookingRepository.cancel(booking, now);
+        List<UUID> releasedSeatIds = booking.getSeats().stream()
+                .map(bookingSeat::getSeatId)
+                .toList();
+        eventPublisher.publishEvent(new BookingCancelledEvent(
+                booking.getBookingId(),
+                booking.getShowtimeId(),
+                booking.getUserId(),
+                releasedSeatIds,
+                now
+        ));
     }
 
     public List<Booking> getBookingsByUserId(UUID userId) {

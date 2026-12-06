@@ -9,6 +9,8 @@ import com.example.cinema.modules.booking.business.BookingStatus;
 import com.example.cinema.modules.booking.business.PaymentStatus;
 import com.example.cinema.modules.booking.business.SeatAlreadyBookedException;
 import com.example.cinema.modules.booking.business.bookingSeat;
+import com.example.cinema.modules.booking.business.event.BookingCancelledEvent;
+import com.example.cinema.modules.booking.business.event.BookingCreatedEvent;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.SeatKind;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.SeatSnapshot;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeMetadata;
@@ -642,5 +644,43 @@ class BookingServiceTest {
                 () -> bookingService.getAdminBookingSummaries(null, null, null, 0, 20));
         assertThrows(IllegalArgumentException.class,
                 () -> bookingService.getAdminBookingSummaries(null, null, null, 1, 101));
+    }
+
+    @Test
+    void publishesBookingCreatedAndCancelledEventsOnlyOnSuccess() {
+        List<Object> publishedEvents = new ArrayList<>();
+        BookingService eventService = new BookingService(
+                bookingRepository,
+                theaterApi,
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                TransactionOperations.withoutTransaction(),
+                publishedEvents::add
+        );
+
+        Booking booking = eventService.createBooking(userId, showtimeId, List.of(vipSeatId, standardSeatId));
+        assertEquals(1, publishedEvents.size());
+        BookingCreatedEvent createdEvent = (BookingCreatedEvent) publishedEvents.get(0);
+        assertEquals(booking.getBookingId(), createdEvent.bookingId());
+        assertEquals(showtimeId, createdEvent.showtimeId());
+        assertEquals(userId, createdEvent.userId());
+        assertEquals(List.of(standardSeatId, vipSeatId), createdEvent.seatIds());
+        assertEquals(NOW, createdEvent.occurredAt());
+
+        assertThrows(SeatAlreadyBookedException.class,
+                () -> eventService.createBooking(UUID.randomUUID(), showtimeId, List.of(standardSeatId)));
+        assertEquals(1, publishedEvents.size());
+
+        eventService.cancelBooking(userId, booking.getBookingId());
+        assertEquals(2, publishedEvents.size());
+        BookingCancelledEvent cancelledEvent = (BookingCancelledEvent) publishedEvents.get(1);
+        assertEquals(booking.getBookingId(), cancelledEvent.bookingId());
+        assertEquals(showtimeId, cancelledEvent.showtimeId());
+        assertEquals(userId, cancelledEvent.userId());
+        assertEquals(List.of(standardSeatId, vipSeatId), cancelledEvent.releasedSeatIds());
+        assertEquals(NOW, cancelledEvent.occurredAt());
+
+        assertThrows(BookingCannotBeCancelledException.class,
+                () -> eventService.cancelBooking(userId, booking.getBookingId()));
+        assertEquals(2, publishedEvents.size());
     }
 }
