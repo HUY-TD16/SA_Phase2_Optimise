@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -36,8 +37,18 @@ public class BookingController {
     }
 
     @GetMapping
-    public ResponseEntity<List<BookingSummaryResponse>> getAllByUserId(@AuthenticationPrincipal UUID userId) {
-        List<BookingSummaryResponse> response = bookingService.getBookingsByUserId(userId).stream()
+    public ResponseEntity<List<BookingSummaryResponse>> getAllByUserId(
+            @AuthenticationPrincipal UUID userId,
+            @RequestParam(name = "page", defaultValue = "1") int page,
+            @RequestParam(name = "pageSize", required = false) Integer pageSize,
+            @RequestParam(name = "size", required = false) Integer size
+    ) {
+        int resolvedPageSize = pageSize != null
+                ? pageSize
+                : (size != null ? size : BookingService.DEFAULT_PAGE_SIZE);
+        List<BookingSummaryResponse> response = bookingService.getBookingSummariesByUserId(userId, page, resolvedPageSize)
+                .items()
+                .stream()
                 .map(BookingSummaryResponse::from)
                 .toList();
         return ResponseEntity.ok(response);

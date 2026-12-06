@@ -1,14 +1,21 @@
 package com.example.cinema.modules.booking.data;
 
 import com.example.cinema.modules.booking.business.Booking;
+import com.example.cinema.modules.booking.business.BookingPage;
+import com.example.cinema.modules.booking.business.BookingStatus;
+import com.example.cinema.modules.booking.business.BookingSummary;
+import com.example.cinema.modules.booking.business.PaymentStatus;
 import com.example.cinema.modules.booking.business.SeatAlreadyBookedException;
 import com.example.cinema.modules.booking.business.bookingSeat;
 import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 
 import java.math.BigDecimal;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -90,5 +97,38 @@ class BookingRepositoryAdapterTest {
 
         assertEquals(List.of(seatB), adapter.findBookedSeatIds(showtimeId, requested));
         verify(bookingSeatJpaRepository).findActiveBookedSeatIdsIn(showtimeId, requested);
+    }
+
+    @Test
+    void findSummariesByUserIdUsesProjectionPaginationAndNeverQueriesSeats() {
+        BookingJpaRepository bookingJpaRepository = mock(BookingJpaRepository.class);
+        BookingSeatJpaRepository bookingSeatJpaRepository = mock(BookingSeatJpaRepository.class);
+        BookingRepositoryAdapter adapter = new BookingRepositoryAdapter(bookingJpaRepository, bookingSeatJpaRepository);
+
+        UUID userId = UUID.randomUUID();
+        BookingSummary summary = new BookingSummary(
+                UUID.randomUUID(),
+                "BK-1234567890AB",
+                userId,
+                UUID.randomUUID(),
+                BookingStatus.CONFIRMED,
+                new BigDecimal("120000.00"),
+                PaymentStatus.PENDING,
+                Instant.parse("2026-12-06T07:00:00Z"),
+                null
+        );
+        PageRequest expectedRequest = PageRequest.of(1, 20);
+        when(bookingJpaRepository.findSummariesByUserId(userId, expectedRequest))
+                .thenReturn(new PageImpl<>(List.of(summary), expectedRequest, 21));
+
+        BookingPage page = adapter.findSummariesByUserId(userId, 2, 20);
+
+        assertEquals(List.of(summary), page.items());
+        assertEquals(2, page.page());
+        assertEquals(20, page.pageSize());
+        assertEquals(21, page.totalItems());
+        assertEquals(2, page.totalPages());
+        verify(bookingJpaRepository).findSummariesByUserId(userId, expectedRequest);
+        verifyNoInteractions(bookingSeatJpaRepository);
     }
 }

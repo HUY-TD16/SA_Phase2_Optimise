@@ -29,6 +29,9 @@ import java.util.UUID;
 @ConditionalOnProperty(name = "cinema.booking.enabled", havingValue = "true", matchIfMissing = true)
 public class BookingService {
 
+    public static final int DEFAULT_PAGE_SIZE = 20;
+    public static final int MAX_PAGE_SIZE = 100;
+
     private static final BigDecimal VIP_MULTIPLIER = new BigDecimal("1.20");
     private static final Duration CANCELLATION_CUTOFF = Duration.ofMinutes(30);
 
@@ -135,6 +138,24 @@ public class BookingService {
             throw new IllegalArgumentException("userId must not be null");
         }
         return bookingRepository.findAllByUserId(userId);
+    }
+
+    @Transactional(readOnly = true)
+    public BookingPage getBookingSummariesByUserId(UUID userId, int page, int pageSize) {
+        if (userId == null) {
+            throw new IllegalArgumentException("userId must not be null");
+        }
+        validatePagination(page, pageSize);
+        return bookingRepository.findSummariesByUserId(userId, page, pageSize);
+    }
+
+    private void validatePagination(int page, int pageSize) {
+        if (page < 1) {
+            throw new IllegalArgumentException("page must be at least 1");
+        }
+        if (pageSize < 1 || pageSize > MAX_PAGE_SIZE) {
+            throw new IllegalArgumentException("pageSize must be between 1 and " + MAX_PAGE_SIZE);
+        }
     }
 
     public Booking getBookingByUserId(UUID userId, UUID bookingId) {

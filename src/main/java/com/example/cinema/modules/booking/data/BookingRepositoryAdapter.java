@@ -1,8 +1,10 @@
 package com.example.cinema.modules.booking.data;
 
 import com.example.cinema.modules.booking.business.Booking;
+import com.example.cinema.modules.booking.business.BookingPage;
 import com.example.cinema.modules.booking.business.BookingRepository;
 import com.example.cinema.modules.booking.business.BookingStatus;
+import com.example.cinema.modules.booking.business.BookingSummary;
 import com.example.cinema.modules.booking.business.SeatAlreadyBookedException;
 import com.example.cinema.modules.booking.business.bookingSeat;
 import java.time.Instant;
@@ -14,6 +16,8 @@ import java.util.UUID;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -95,6 +99,21 @@ class BookingRepositoryAdapter implements BookingRepository {
         return bookingJpaRepository.findAllByUserIdOrderByCreatedAtDesc(userId).stream()
                 .map(this::toBooking)
                 .toList();
+    }
+
+    @Override
+    public BookingPage findSummariesByUserId(UUID userId, int page, int pageSize) {
+        Page<BookingSummary> result = bookingJpaRepository.findSummariesByUserId(
+                userId,
+                PageRequest.of(page - 1, pageSize)
+        );
+        return new BookingPage(
+                result.getContent(),
+                page,
+                pageSize,
+                result.getTotalElements(),
+                result.getTotalPages()
+        );
     }
 
     @Override

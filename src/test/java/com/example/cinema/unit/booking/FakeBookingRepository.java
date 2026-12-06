@@ -1,12 +1,15 @@
 package com.example.cinema.unit.booking;
 
 import com.example.cinema.modules.booking.business.Booking;
+import com.example.cinema.modules.booking.business.BookingPage;
 import com.example.cinema.modules.booking.business.BookingRepository;
 import com.example.cinema.modules.booking.business.BookingStatus;
+import com.example.cinema.modules.booking.business.BookingSummary;
 import com.example.cinema.modules.booking.business.SeatAlreadyBookedException;
 import com.example.cinema.modules.booking.business.bookingSeat;
 
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -76,6 +79,21 @@ class FakeBookingRepository implements BookingRepository {
         return bookingsById.values().stream()
                 .filter(booking -> booking.getUserId().equals(userId))
                 .toList();
+    }
+
+    @Override
+    public BookingPage findSummariesByUserId(UUID userId, int page, int pageSize) {
+        List<BookingSummary> all = bookingsById.values().stream()
+                .filter(booking -> booking.getUserId().equals(userId))
+                .sorted(Comparator.comparing(Booking::getCreatedAt, Comparator.reverseOrder())
+                        .thenComparing(Booking::getBookingId, Comparator.reverseOrder()))
+                .map(BookingSummary::from)
+                .toList();
+        int totalItems = all.size();
+        int totalPages = totalItems == 0 ? 0 : (int) Math.ceil((double) totalItems / pageSize);
+        int fromIndex = Math.min((page - 1) * pageSize, totalItems);
+        int toIndex = Math.min(fromIndex + pageSize, totalItems);
+        return new BookingPage(all.subList(fromIndex, toIndex), page, pageSize, totalItems, totalPages);
     }
 
     @Override

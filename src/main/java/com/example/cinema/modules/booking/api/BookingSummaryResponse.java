@@ -1,6 +1,7 @@
 package com.example.cinema.modules.booking.api;
 
 import com.example.cinema.modules.booking.business.Booking;
+import com.example.cinema.modules.booking.business.BookingSummary;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -16,6 +17,10 @@ public class BookingSummaryResponse {
 
     public static BookingSummaryResponse from(Booking booking) {
         return new BookingSummaryResponse(booking.getBookingId(), booking.getCreatedAt());
+    }
+
+    public static BookingSummaryResponse from(BookingSummary summary) {
+        return new BookingSummaryResponse(summary.bookingId(), summary.createdAt());
     }
 
     public UUID getBookingId() { return bookingId; }

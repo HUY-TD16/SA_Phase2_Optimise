@@ -3,6 +3,7 @@ package com.example.cinema.unit.booking;
 import com.example.cinema.modules.booking.business.Booking;
 import com.example.cinema.modules.booking.business.BookingCannotBeCancelledException;
 import com.example.cinema.modules.booking.business.BookingNotFoundException;
+import com.example.cinema.modules.booking.business.BookingPage;
 import com.example.cinema.modules.booking.business.BookingService;
 import com.example.cinema.modules.booking.business.BookingStatus;
 import com.example.cinema.modules.booking.business.PaymentStatus;
@@ -490,5 +491,75 @@ class BookingServiceTest {
         assertThrows(IllegalArgumentException.class,
                 () -> leanService.createBooking(userId, showtimeId, List.of(UUID.randomUUID())));
         assertEquals(List.of(), txCalls);
+    }
+
+    @Test
+    void getBookingSummariesByUserIdReturnsPaginatedSummariesOrderedNewestFirst() {
+        UUID otherUserId = UUID.randomUUID();
+        Booking oldest = new Booking(
+                UUID.fromString("00000000-0000-0000-0000-000000000101"),
+                userId,
+                showtimeId,
+                List.of(new bookingSeat(standardSeatId, new BigDecimal("100000.00"))),
+                new BigDecimal("100000.00"),
+                NOW.minusSeconds(300),
+                PaymentStatus.PENDING
+        );
+        Booking middle = new Booking(
+                UUID.fromString("00000000-0000-0000-0000-000000000102"),
+                userId,
+                showtimeId,
+                List.of(new bookingSeat(vipSeatId, new BigDecimal("120000.00"))),
+                new BigDecimal("120000.00"),
+                NOW.minusSeconds(200),
+                PaymentStatus.PAID
+        );
+        Booking newest = new Booking(
+                UUID.fromString("00000000-0000-0000-0000-000000000103"),
+                userId,
+                showtimeId,
+                List.of(new bookingSeat(UUID.randomUUID(), new BigDecimal("100000.00"))),
+                new BigDecimal("100000.00"),
+                NOW.minusSeconds(100),
+                PaymentStatus.PENDING
+        );
+        Booking otherUserBooking = new Booking(
+                UUID.fromString("00000000-0000-0000-0000-000000000104"),
+                otherUserId,
+                showtimeId,
+                List.of(new bookingSeat(UUID.randomUUID(), new BigDecimal("100000.00"))),
+                new BigDecimal("100000.00"),
+                NOW,
+                PaymentStatus.PENDING
+        );
+        bookingRepository.save(oldest);
+        bookingRepository.save(middle);
+        bookingRepository.save(newest);
+        bookingRepository.save(otherUserBooking);
+
+        BookingPage page1 = bookingService.getBookingSummariesByUserId(userId, 1, 2);
+        assertEquals(2, page1.items().size());
+        assertEquals(newest.getBookingId(), page1.items().get(0).bookingId());
+        assertEquals(middle.getBookingId(), page1.items().get(1).bookingId());
+        assertEquals(1, page1.page());
+        assertEquals(2, page1.pageSize());
+        assertEquals(3, page1.totalItems());
+        assertEquals(2, page1.totalPages());
+
+        BookingPage page2 = bookingService.getBookingSummariesByUserId(userId, 2, 2);
+        assertEquals(1, page2.items().size());
+        assertEquals(oldest.getBookingId(), page2.items().get(0).bookingId());
+    }
+
+    @Test
+    void getBookingSummariesByUserIdRejectsInvalidPaginationOrNullUser() {
+        assertThrows(IllegalArgumentException.class,
+                () -> bookingService.getBookingSummariesByUserId(null, 1, 20));
+        assertThrows(IllegalArgumentException.class,
+                () -> bookingService.getBookingSummariesByUserId(userId, 0, 20));
+        assertThrows(IllegalArgumentException.class,
+                () -> bookingService.getBookingSummariesByUserId(userId, 1, 0));
+        assertThrows(IllegalArgumentException.class,
+                () -> bookingService.getBookingSummariesByUserId(userId, 1, BookingService.MAX_PAGE_SIZE + 1));
     }
 }
