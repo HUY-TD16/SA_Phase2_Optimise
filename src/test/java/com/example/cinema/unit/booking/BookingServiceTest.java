@@ -562,4 +562,85 @@ class BookingServiceTest {
         assertThrows(IllegalArgumentException.class,
                 () -> bookingService.getBookingSummariesByUserId(userId, 1, BookingService.MAX_PAGE_SIZE + 1));
     }
+
+    @Test
+    void adminCanViewAndCancelAnyUsersBookingWhileNonOwnerCannot() {
+        Booking booking = bookingService.createBooking(userId, showtimeId, List.of(standardSeatId));
+        UUID otherCustomerId = UUID.randomUUID();
+        UUID adminId = UUID.randomUUID();
+
+        assertThrows(BookingNotFoundException.class,
+                () -> bookingService.getBooking(otherCustomerId, booking.getBookingId(), false));
+        assertThrows(BookingNotFoundException.class,
+                () -> bookingService.cancelBooking(otherCustomerId, booking.getBookingId(), false));
+
+        Booking fetchedByAdmin = bookingService.getBooking(adminId, booking.getBookingId(), true);
+        assertEquals(booking.getBookingId(), fetchedByAdmin.getBookingId());
+
+        bookingService.cancelBooking(adminId, booking.getBookingId(), true);
+        Booking cancelled = bookingService.getBooking(adminId, booking.getBookingId(), true);
+        assertEquals(BookingStatus.CANCELLED, cancelled.getStatus());
+        assertEquals(List.of(), bookingRepository.findBookedSeatIds(showtimeId));
+    }
+
+    @Test
+    void getAdminBookingSummariesFiltersByStatusUserAndShowtimeWithPagination() {
+        UUID otherUserId = UUID.randomUUID();
+        UUID otherShowtimeId = UUID.randomUUID();
+
+        Booking confirmedUser1 = new Booking(
+                UUID.fromString("00000000-0000-0000-0000-000000000201"),
+                userId,
+                showtimeId,
+                List.of(new bookingSeat(standardSeatId, new BigDecimal("100000.00"))),
+                new BigDecimal("100000.00"),
+                NOW.minusSeconds(300),
+                PaymentStatus.PENDING
+        );
+        Booking cancelledUser1 = new Booking(
+                UUID.fromString("00000000-0000-0000-0000-000000000202"),
+                userId,
+                otherShowtimeId,
+                List.of(new bookingSeat(vipSeatId, new BigDecimal("120000.00"))),
+                new BigDecimal("120000.00"),
+                NOW.minusSeconds(200),
+                PaymentStatus.PAID
+        ).cancel(NOW.minusSeconds(150));
+        Booking confirmedUser2 = new Booking(
+                UUID.fromString("00000000-0000-0000-0000-000000000203"),
+                otherUserId,
+                showtimeId,
+                List.of(new bookingSeat(UUID.randomUUID(), new BigDecimal("100000.00"))),
+                new BigDecimal("100000.00"),
+                NOW.minusSeconds(100),
+                PaymentStatus.PENDING
+        );
+        bookingRepository.save(confirmedUser1);
+        bookingRepository.save(cancelledUser1);
+        bookingRepository.save(confirmedUser2);
+
+        BookingPage all = bookingService.getAdminBookingSummaries(null, null, null, 1, 2);
+        assertEquals(3, all.totalItems());
+        assertEquals(2, all.totalPages());
+        assertEquals(2, all.items().size());
+        assertEquals(confirmedUser2.getBookingId(), all.items().get(0).bookingId());
+
+        BookingPage onlyCancelled = bookingService.getAdminBookingSummaries(BookingStatus.CANCELLED, null, null, 1, 20);
+        assertEquals(1, onlyCancelled.totalItems());
+        assertEquals(cancelledUser1.getBookingId(), onlyCancelled.items().get(0).bookingId());
+
+        BookingPage byShowtimeAndStatus = bookingService.getAdminBookingSummaries(
+                BookingStatus.CONFIRMED, null, showtimeId, 1, 20);
+        assertEquals(2, byShowtimeAndStatus.totalItems());
+
+        BookingPage byAllFilters = bookingService.getAdminBookingSummaries(
+                BookingStatus.CONFIRMED, userId, showtimeId, 1, 20);
+        assertEquals(1, byAllFilters.totalItems());
+        assertEquals(confirmedUser1.getBookingId(), byAllFilters.items().get(0).bookingId());
+
+        assertThrows(IllegalArgumentException.class,
+                () -> bookingService.getAdminBookingSummaries(null, null, null, 0, 20));
+        assertThrows(IllegalArgumentException.class,
+                () -> bookingService.getAdminBookingSummaries(null, null, null, 1, 101));
+    }
 }

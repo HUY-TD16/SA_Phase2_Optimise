@@ -65,6 +65,11 @@ class FakeBookingRepository implements BookingRepository {
     }
 
     @Override
+    public Optional<Booking> findByIdForUpdate(UUID bookingId) {
+        return findById(bookingId);
+    }
+
+    @Override
     public Optional<Booking> findByIdAndUserId(UUID bookingId, UUID userId) {
         return findById(bookingId).filter(booking -> booking.getUserId().equals(userId));
     }
@@ -83,8 +88,21 @@ class FakeBookingRepository implements BookingRepository {
 
     @Override
     public BookingPage findSummariesByUserId(UUID userId, int page, int pageSize) {
+        return findSummariesForAdmin(null, userId, null, page, pageSize);
+    }
+
+    @Override
+    public BookingPage findSummariesForAdmin(
+            BookingStatus status,
+            UUID userId,
+            UUID showtimeId,
+            int page,
+            int pageSize
+    ) {
         List<BookingSummary> all = bookingsById.values().stream()
-                .filter(booking -> booking.getUserId().equals(userId))
+                .filter(booking -> status == null || booking.getStatus() == status)
+                .filter(booking -> userId == null || booking.getUserId().equals(userId))
+                .filter(booking -> showtimeId == null || booking.getShowtimeId().equals(showtimeId))
                 .sorted(Comparator.comparing(Booking::getCreatedAt, Comparator.reverseOrder())
                         .thenComparing(Booking::getBookingId, Comparator.reverseOrder()))
                 .map(BookingSummary::from)

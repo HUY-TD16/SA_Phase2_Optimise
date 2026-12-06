@@ -131,4 +131,38 @@ class BookingRepositoryAdapterTest {
         verify(bookingJpaRepository).findSummariesByUserId(userId, expectedRequest);
         verifyNoInteractions(bookingSeatJpaRepository);
     }
+
+    @Test
+    void findSummariesForAdminDelegatesToProjectionQueryWithoutTouchingSeats() {
+        BookingJpaRepository bookingJpaRepository = mock(BookingJpaRepository.class);
+        BookingSeatJpaRepository bookingSeatJpaRepository = mock(BookingSeatJpaRepository.class);
+        BookingRepositoryAdapter adapter = new BookingRepositoryAdapter(bookingJpaRepository, bookingSeatJpaRepository);
+
+        UUID userId = UUID.randomUUID();
+        UUID showtimeId = UUID.randomUUID();
+        BookingSummary summary = new BookingSummary(
+                UUID.randomUUID(),
+                "BK-ABCDEF123456",
+                userId,
+                showtimeId,
+                BookingStatus.CANCELLED,
+                new BigDecimal("100000.00"),
+                PaymentStatus.PENDING,
+                Instant.parse("2026-12-06T07:00:00Z"),
+                Instant.parse("2026-12-06T07:30:00Z")
+        );
+        PageRequest expectedRequest = PageRequest.of(0, 10);
+        when(bookingJpaRepository.findAdminSummaries(BookingStatus.CANCELLED, userId, showtimeId, expectedRequest))
+                .thenReturn(new PageImpl<>(List.of(summary), expectedRequest, 1));
+
+        BookingPage page = adapter.findSummariesForAdmin(BookingStatus.CANCELLED, userId, showtimeId, 1, 10);
+
+        assertEquals(List.of(summary), page.items());
+        assertEquals(1, page.page());
+        assertEquals(10, page.pageSize());
+        assertEquals(1, page.totalItems());
+        assertEquals(1, page.totalPages());
+        verify(bookingJpaRepository).findAdminSummaries(BookingStatus.CANCELLED, userId, showtimeId, expectedRequest);
+        verifyNoInteractions(bookingSeatJpaRepository);
+    }
 }

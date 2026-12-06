@@ -85,6 +85,11 @@ class BookingRepositoryAdapter implements BookingRepository {
     }
 
     @Override
+    public Optional<Booking> findByIdForUpdate(UUID bookingId) {
+        return bookingJpaRepository.findByIdForUpdate(bookingId).map(this::toBooking);
+    }
+
+    @Override
     public Optional<Booking> findByIdAndUserId(UUID bookingId, UUID userId) {
         return bookingJpaRepository.findByIdAndUserId(bookingId, userId).map(this::toBooking);
     }
@@ -107,6 +112,27 @@ class BookingRepositoryAdapter implements BookingRepository {
                 userId,
                 PageRequest.of(page - 1, pageSize)
         );
+        return toBookingPage(result, page, pageSize);
+    }
+
+    @Override
+    public BookingPage findSummariesForAdmin(
+            BookingStatus status,
+            UUID userId,
+            UUID showtimeId,
+            int page,
+            int pageSize
+    ) {
+        Page<BookingSummary> result = bookingJpaRepository.findAdminSummaries(
+                status,
+                userId,
+                showtimeId,
+                PageRequest.of(page - 1, pageSize)
+        );
+        return toBookingPage(result, page, pageSize);
+    }
+
+    private static BookingPage toBookingPage(Page<BookingSummary> result, int page, int pageSize) {
         return new BookingPage(
                 result.getContent(),
                 page,

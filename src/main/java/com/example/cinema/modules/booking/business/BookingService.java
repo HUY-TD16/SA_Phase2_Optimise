@@ -111,10 +111,17 @@ public class BookingService {
 
     @Transactional
     public void cancelBooking(UUID userId, UUID bookingId) {
-        if (userId == null || bookingId == null) {
+        cancelBooking(userId, bookingId, false);
+    }
+
+    @Transactional
+    public void cancelBooking(UUID userId, UUID bookingId, boolean isAdmin) {
+        if (bookingId == null || (!isAdmin && userId == null)) {
             throw new IllegalArgumentException("userId and bookingId must not be null");
         }
-        Booking booking = bookingRepository.findByIdAndUserIdForUpdate(bookingId, userId)
+        Booking booking = (isAdmin
+                ? bookingRepository.findByIdForUpdate(bookingId)
+                : bookingRepository.findByIdAndUserIdForUpdate(bookingId, userId))
                 .orElseThrow(() -> new BookingNotFoundException(bookingId));
 
         if (booking.getStatus() == BookingStatus.CANCELLED) {
@@ -149,6 +156,18 @@ public class BookingService {
         return bookingRepository.findSummariesByUserId(userId, page, pageSize);
     }
 
+    @Transactional(readOnly = true)
+    public BookingPage getAdminBookingSummaries(
+            BookingStatus status,
+            UUID userId,
+            UUID showtimeId,
+            int page,
+            int pageSize
+    ) {
+        validatePagination(page, pageSize);
+        return bookingRepository.findSummariesForAdmin(status, userId, showtimeId, page, pageSize);
+    }
+
     private void validatePagination(int page, int pageSize) {
         if (page < 1) {
             throw new IllegalArgumentException("page must be at least 1");
@@ -159,10 +178,17 @@ public class BookingService {
     }
 
     public Booking getBookingByUserId(UUID userId, UUID bookingId) {
-        if (userId == null || bookingId == null) {
+        return getBooking(userId, bookingId, false);
+    }
+
+    @Transactional(readOnly = true)
+    public Booking getBooking(UUID userId, UUID bookingId, boolean isAdmin) {
+        if (bookingId == null || (!isAdmin && userId == null)) {
             throw new IllegalArgumentException("userId and bookingId must not be null");
         }
-        return bookingRepository.findByIdAndUserId(bookingId, userId)
+        return (isAdmin
+                ? bookingRepository.findById(bookingId)
+                : bookingRepository.findByIdAndUserId(bookingId, userId))
                 .orElseThrow(() -> new BookingNotFoundException(bookingId));
     }
 

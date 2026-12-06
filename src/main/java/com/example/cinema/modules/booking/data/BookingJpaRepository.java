@@ -12,10 +12,14 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 
-interface BookingJpaRepository extends JpaRepository<BookingEntity, UUID> {
+interface BookingJpaRepository extends JpaRepository<BookingEntity, UUID>, BookingSummaryQuery {
     boolean existsByShowtimeId(UUID showtimeId);
     boolean existsByShowtimeIdAndStatus(UUID showtimeId, BookingStatus status);
     Optional<BookingEntity> findByIdAndUserId(UUID bookingId, UUID userId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select b from BookingEntity b where b.id = :bookingId")
+    Optional<BookingEntity> findByIdForUpdate(UUID bookingId);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select b from BookingEntity b where b.id = :bookingId and b.userId = :userId")

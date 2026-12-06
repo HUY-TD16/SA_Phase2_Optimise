@@ -6,6 +6,7 @@ import java.util.UUID;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -57,18 +58,25 @@ public class BookingController {
     @GetMapping("/{bookingId}")
     public ResponseEntity<BookingDetailResponse> getByUserIdAndBookingId(
             @PathVariable UUID bookingId,
-            @AuthenticationPrincipal UUID userId
+            @AuthenticationPrincipal UUID userId,
+            Authentication authentication
     ) {
         return ResponseEntity.ok(BookingDetailResponse.from(
-                bookingService.getBookingByUserId(userId, bookingId)));
+                bookingService.getBooking(userId, bookingId, isAdmin(authentication))));
     }
 
     @DeleteMapping("/{bookingId}")
     public ResponseEntity<Void> cancel(
             @PathVariable UUID bookingId,
-            @AuthenticationPrincipal UUID userId
+            @AuthenticationPrincipal UUID userId,
+            Authentication authentication
     ) {
-        bookingService.cancelBooking(userId, bookingId);
+        bookingService.cancelBooking(userId, bookingId, isAdmin(authentication));
         return ResponseEntity.noContent().build();
+    }
+
+    private static boolean isAdmin(Authentication authentication) {
+        return authentication != null && authentication.getAuthorities().stream()
+                .anyMatch(authority -> "ROLE_ADMIN".equals(authority.getAuthority()));
     }
 }
