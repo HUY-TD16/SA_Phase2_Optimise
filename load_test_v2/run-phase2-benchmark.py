@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Orchestrates Phase 2 k6 benchmarks (`k1`..`k6`) with PostgreSQL, Redis, Prometheus & /proc CPU/RSS telemetry."""
-import argparse, csv, datetime as dt, json, os, pathlib, platform, re, subprocess, time, urllib.request
+import argparse, csv, datetime as dt, hashlib, json, os, pathlib, platform, re, subprocess, time, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SUITE = ROOT / "load_test_v2"
@@ -144,8 +144,25 @@ def main():
     api_pids = [int(x) for x in str(args.api_pids).split(",") if x.strip().isdigit() and int(x) > 0]
 
     _, pg_ver = psql("SELECT version();")
+    fixture_doc = json.loads(pathlib.Path(args.fixtures).read_text(encoding="utf-8"))
+    seeded_waves = len(fixture_doc.get("singleContentionSeatIds", []))
+    selected_waves = int(os.environ.get("CONTENTION_WAVES", str(min(50, seeded_waves))))
+    suite_hash = hashlib.sha256()
+    for source in sorted(p for p in SUITE.rglob("*") if p.is_file() and p.suffix in {".js", ".mjs", ".py", ".sql"}):
+        suite_hash.update(source.relative_to(SUITE).as_posix().encode("utf-8"))
+        suite_hash.update(source.read_bytes())
     env_meta = {
         "label": args.label, "git": {"commit": commit}, "collectedAtUtc": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "suiteSha256": suite_hash.hexdigest(),
+        "runConfig": {
+            "scenarios": args.scenarios, "repeats": args.repeats, "warmupSeconds": args.warmup,
+            "durationSeconds": args.duration, "strictPhase2": args.strict_phase2,
+            "contentionWaves": selected_waves, "seededContentionWaves": seeded_waves,
+            "mixedMode": os.environ.get("MIXED_MODE", "steady"),
+            "mixedStages": os.environ.get("MIXED_STAGES", ""),
+            "mixedRate": os.environ.get("RATE", "350"),
+            "soakDurationSeconds": os.environ.get("SOAK_DURATION_SECONDS", "600"),
+        },
         "hardware": {"os": platform.platform(), "logicalCpuCount": cpu_cnt},
         "versions": {
             "java": sh(["java", "-version"])[1].splitlines()[0],
@@ -161,7 +178,9 @@ def main():
         for rep in range(1, args.repeats + 1):
             name = f"{sc}-run{rep}"
             summary_path = run_root / f"{name}.json"
-            sh(["node", str(SUITE / "reset-state.mjs")], timeout=30, env={**os.environ, "BASE_URL": args.base_url, "FIXTURES": args.fixtures})
+            reset_code, reset_output = sh(["node", str(SUITE / "reset-state.mjs")], timeout=120, env={**os.environ, "BASE_URL": args.base_url, "FIXTURES": args.fixtures})
+            if reset_code != 0:
+                raise RuntimeError(f"State reset failed before {name}: {reset_output}")
 
             pg0, rd0, pr0 = snap_pg(), snap_redis(), snap_prom(args.base_url)
             k6_env = {

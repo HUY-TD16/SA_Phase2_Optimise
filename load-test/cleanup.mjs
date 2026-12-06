@@ -23,6 +23,16 @@ for (const user of users) {
             method: 'DELETE',
             headers: { Authorization: 'Bearer ' + user.token }
         });
+        if (cancelled.status === 422) {
+            // The list response currently omits status, so a previously
+            // soft-deleted booking is only identifiable from this response.
+            const body = await cancelled.json().catch(() => null);
+            if (body?.error?.code === 'BOOKING_CANNOT_BE_CANCELLED'
+                    && /already been cancelled/i.test(body.error.message || '')) {
+                skippedCancelled++;
+                continue;
+            }
+        }
         if (![200, 204].includes(cancelled.status)) {
             throw new Error('Cannot cancel fixture booking ' + id + ' (status ' + cancelled.status + ')');
         }

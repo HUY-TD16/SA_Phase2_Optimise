@@ -6,12 +6,14 @@ const saved = fixture(true);
 const runIndex = Number(__ENV.CONTENTION_RUN_INDEX || 1);
 const iterations = Number(__ENV.CONTENTION_ITERATIONS || 50);
 const seatPool = saved.contentionSeatIds || [];
-const expectedWinners = Math.min(iterations, seatPool.length || 1);
+// Each run owns exactly one fresh seat. Repeating across the whole pool would
+// consume the other runs' seats and make their expected winner count impossible.
+const expectedWinners = 1;
 const winners = new Counter('booking_winners');
 const losers = new Counter('expected_seat_conflicts');
 const unexpected = new Counter('unexpected_contention_outcomes');
 export const options = {
-    scenarios: { measure: { executor: 'per-vu-iterations', vus: VUS, iterations: iterations, maxDuration: '120s' } },
+    scenarios: { measure: { executor: 'per-vu-iterations', vus: VUS, iterations, maxDuration: __ENV.CONTENTION_MAX_DURATION || '600s' } },
     thresholds: {
         booking_winners: ['count==' + expectedWinners],
         expected_seat_conflicts: ['count==' + (VUS * iterations - expectedWinners)],
@@ -22,7 +24,7 @@ export const options = {
 };
 export function setup() {
     if (!Number.isInteger(runIndex) || runIndex < 1 || runIndex > 9) fail('CONTENTION_RUN_INDEX must be from 1 to 9');
-    if (!Number.isInteger(iterations) || iterations < 1 || iterations > 200) fail('CONTENTION_ITERATIONS must be from 1 to 200');
+    if (!Number.isInteger(iterations) || iterations < 50 || iterations > 200) fail('CONTENTION_ITERATIONS must be from 50 to 200');
     if (!saved.contenders || saved.contenders.length < VUS || !saved.contentionShowtimeId || !seatPool[runIndex - 1])
         fail('Missing contention fixtures');
     if (new Set(saved.contenders.slice(0, VUS).map(user => user.userId)).size !== VUS) fail('Use distinct contention users');
@@ -33,9 +35,9 @@ export function setup() {
 }
 export default function () {
     const user = saved.contenders[(exec.vu.idInTest - 1) % VUS];
-    const seatIdx = iterations === 1 ? (runIndex - 1) : ((runIndex - 1 + exec.vu.iterationInScenario) % seatPool.length);
+    const seatId = seatPool[runIndex - 1];
     const response = request('POST', '/api/v1/bookings', { showtimeId: saved.contentionShowtimeId,
-        seatIds: [seatPool[seatIdx]] }, user.token, [201, 409], 'contention');
+        seatIds: [seatId] }, user.token, [201, 409], 'contention');
     const body = parse(response);
     const bookingId = body && body.data && (body.data.bookingId || body.data.id);
     const won = response.status === 201 && !!bookingId;

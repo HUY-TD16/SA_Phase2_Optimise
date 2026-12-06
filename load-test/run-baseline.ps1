@@ -11,6 +11,16 @@ $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath (Split-Path $PSScriptRoot -Parent)
 if ($Repeats -lt 3) { throw 'Use at least three repeats.' }
 if ($Scenario -eq 'contention' -and $Levels.Count * $Repeats -gt 9) { throw 'Contention needs a distinct fixture seat for each run; at most nine runs are available.' }
+if ($Scenario -eq 'contention') {
+    if (-not $env:CONTENTION_ITERATIONS) { $env:CONTENTION_ITERATIONS = '50' }
+    $contentionIterations = 0
+    if (-not [int]::TryParse($env:CONTENTION_ITERATIONS, [ref]$contentionIterations) -or $contentionIterations -lt 50 -or $contentionIterations -gt 200) {
+        throw 'CONTENTION_ITERATIONS must be an integer from 50 to 200.'
+    }
+    $fixturePath = if ($env:FIXTURES) { $env:FIXTURES } else { 'load-test/fixtures.local.json' }
+    $contentionFixture = Get-Content -LiteralPath $fixturePath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($contentionFixture.contentionSeatIds.Count -lt $Levels.Count * $Repeats) { throw 'Not enough independent contention seats in FIXTURES.' }
+}
 $dirtySource = git status --porcelain --untracked-files=all -- src/main pom.xml load-test
 if ($dirtySource) { throw 'Commit the source and load scripts before recording a baseline, so the commit identifies what was measured.' }
 if ($Levels | Where-Object { $_ -lt 1 }) { throw 'VU levels must be positive.' }
@@ -119,6 +129,12 @@ foreach ($level in $Levels) {
             $dockerSamples | Export-Csv -LiteralPath (Join-Path $runRoot "$name-docker-resources.csv") -NoTypeInformation -Encoding UTF8
         }
         if ($client.ExitCode -ne 0) { throw "k6 failed: $name. Results are retained in $runRoot" }
+        if ($Scenario -eq 'contention') {
+            $seatId = $contentionFixture.contentionSeatIds[([int]$env:CONTENTION_RUN_INDEX - 1)]
+            $verifyOutput = & psql -X -v ON_ERROR_STOP=1 -v "showtime_id=$($contentionFixture.contentionShowtimeId)" -v "seat_id=$seatId" -f 'load-test/verify-contention.sql' 2>&1
+            $verifyOutput | Set-Content -LiteralPath (Join-Path $runRoot "$name-verify.log") -Encoding UTF8
+            if ($LASTEXITCODE -ne 0) { throw "Contention DB invariant failed: $name. Inspect $name-verify.log in $runRoot" }
+        }
         Write-Output "Completed $name"
     }
 }

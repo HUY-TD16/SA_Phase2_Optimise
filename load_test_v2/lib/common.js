@@ -135,6 +135,7 @@ export function apiRequest(method, path, payload, opts = {}) {
 
 export function openArrivalOptions({
     execFn = 'traffic', rate = Number(__ENV.RATE || 300), stages = null, stagePlan = null,
+    durationSeconds = DURATION,
     preAllocatedVUs = Number(__ENV.PRE_ALLOCATED_VUS || 100),
     maxVUs = Number(__ENV.MAX_VUS || 350), thresholds = {},
 } = {}) {
@@ -151,7 +152,7 @@ export function openArrivalOptions({
     const startTime = WARMUP > 0 ? `${WARMUP + 2}s` : '0s';
     scenarios.measure = useStages?.length
         ? { executor: 'ramping-arrival-rate', startRate: initRate, timeUnit: '1s', preAllocatedVUs, maxVUs, stages: useStages, startTime, exec: execFn, gracefulStop: '5s' }
-        : { executor: 'constant-arrival-rate', rate, timeUnit: '1s', duration: `${DURATION}s`, preAllocatedVUs, maxVUs, startTime, exec: execFn, gracefulStop: '5s' };
+        : { executor: 'constant-arrival-rate', rate, timeUnit: '1s', duration: `${durationSeconds}s`, preAllocatedVUs, maxVUs, startTime, exec: execFn, gracefulStop: '5s' };
 
     return {
         scenarios,
