@@ -1,7 +1,6 @@
 package com.example.cinema.modules.booking.api;
 
 import com.example.cinema.modules.booking.business.BookingService;
-import java.util.List;
 import java.util.UUID;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
@@ -29,40 +28,36 @@ public class BookingController {
     }
 
     @PostMapping
-    public ResponseEntity<BookingDetailResponse> create(
+    public ResponseEntity<BookingResponseEnvelope<BookingDetailResponse>> create(
             @RequestBody CreateBookingRequest request,
             @AuthenticationPrincipal UUID userId
     ) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(BookingDetailResponse.from(
-                bookingService.createBooking(userId, request.getShowtimeId(), request.getSeatIds())));
+        BookingDetailResponse detail = BookingDetailResponse.from(
+                bookingService.createBooking(userId, request.getShowtimeId(), request.getSeatIds()));
+        return ResponseEntity.status(HttpStatus.CREATED).body(BookingResponseEnvelope.of(detail));
     }
 
-    @GetMapping
-    public ResponseEntity<List<BookingSummaryResponse>> getAllByUserId(
+    @GetMapping({"", "/me"})
+    public ResponseEntity<BookingPageResponse> getAllByUserId(
             @AuthenticationPrincipal UUID userId,
             @RequestParam(name = "page", defaultValue = "1") int page,
             @RequestParam(name = "pageSize", required = false) Integer pageSize,
             @RequestParam(name = "size", required = false) Integer size
     ) {
-        int resolvedPageSize = pageSize != null
-                ? pageSize
-                : (size != null ? size : BookingService.DEFAULT_PAGE_SIZE);
-        List<BookingSummaryResponse> response = bookingService.getBookingSummariesByUserId(userId, page, resolvedPageSize)
-                .items()
-                .stream()
-                .map(BookingSummaryResponse::from)
-                .toList();
-        return ResponseEntity.ok(response);
+        int resolvedPageSize = BookingPageResponse.resolvePageSize(pageSize, size, BookingService.DEFAULT_PAGE_SIZE);
+        return ResponseEntity.ok(BookingPageResponse.from(
+                bookingService.getBookingSummariesByUserId(userId, page, resolvedPageSize)));
     }
 
     @GetMapping("/{bookingId}")
-    public ResponseEntity<BookingDetailResponse> getByUserIdAndBookingId(
+    public ResponseEntity<BookingResponseEnvelope<BookingDetailResponse>> getByUserIdAndBookingId(
             @PathVariable UUID bookingId,
             @AuthenticationPrincipal UUID userId,
             Authentication authentication
     ) {
-        return ResponseEntity.ok(BookingDetailResponse.from(
-                bookingService.getBooking(userId, bookingId, isAdmin(authentication))));
+        BookingDetailResponse detail = BookingDetailResponse.from(
+                bookingService.getBooking(userId, bookingId, isAdmin(authentication)));
+        return ResponseEntity.ok(BookingResponseEnvelope.of(detail));
     }
 
     @DeleteMapping("/{bookingId}")
