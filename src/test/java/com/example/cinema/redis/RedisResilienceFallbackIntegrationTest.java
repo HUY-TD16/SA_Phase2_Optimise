@@ -154,5 +154,13 @@ class RedisResilienceFallbackIntegrationTest {
                         .content("{\"showtimeId\":\"" + showtimeId + "\",\"seatIds\":[\"" + seatId + "\"]}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error.code").value("SEAT_ALREADY_BOOKED"));
+
+        // Async queue reports 503 cleanly when Redis is unavailable
+        mockMvc.perform(post("/api/v1/bookings/async")
+                        .header("Authorization", customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"showtimeId\":\"" + showtimeId + "\",\"seatIds\":[\"" + seatId + "\"]}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error.code").value("BOOKING_QUEUE_UNAVAILABLE"));
     }
 }
