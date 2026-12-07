@@ -5,6 +5,8 @@ import com.example.cinema.modules.booking.business.BookingIdempotencyRepository;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Repository;
 
@@ -13,6 +15,11 @@ import org.springframework.stereotype.Repository;
 class BookingIdempotencyRepositoryAdapter implements BookingIdempotencyRepository {
 
     private final BookingIdempotencyKeyJpaRepository jpaRepository;
+
+    @Autowired
+    BookingIdempotencyRepositoryAdapter(ObjectProvider<BookingIdempotencyKeyJpaRepository> jpaRepositoryProvider) {
+        this(jpaRepositoryProvider.getIfAvailable());
+    }
 
     BookingIdempotencyRepositoryAdapter(BookingIdempotencyKeyJpaRepository jpaRepository) {
         this.jpaRepository = jpaRepository;

@@ -6,6 +6,7 @@ import com.example.cinema.modules.booking.business.BookingNotFoundException;
 import com.example.cinema.modules.booking.business.BookingPage;
 import com.example.cinema.modules.booking.business.BookingService;
 import com.example.cinema.modules.booking.business.BookingStatus;
+import com.example.cinema.modules.booking.business.IdempotencyConflictException;
 import com.example.cinema.modules.booking.business.PaymentStatus;
 import com.example.cinema.modules.booking.business.SeatAlreadyBookedException;
 import com.example.cinema.modules.booking.business.bookingSeat;
@@ -42,6 +43,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -682,5 +684,133 @@ class BookingServiceTest {
         assertThrows(BookingCannotBeCancelledException.class,
                 () -> eventService.cancelBooking(userId, booking.getBookingId()));
         assertEquals(2, publishedEvents.size());
+    }
+
+    @Test
+    void createBookingReplaysExistingBookingForSameIdempotencyKeyAndPayloadWithoutRelocking() {
+        FakeBookingIdempotencyRepository idempotencyRepo = new FakeBookingIdempotencyRepository();
+        List<Object> publishedEvents = new ArrayList<>();
+        BookingService idempotentService = new BookingService(
+                bookingRepository,
+                theaterApi,
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                TransactionOperations.withoutTransaction(),
+                publishedEvents::add,
+                idempotencyRepo,
+                true
+        );
+
+        Booking first = idempotentService.createBooking(
+                userId, showtimeId, List.of(standardSeatId, vipSeatId), "idem-key-1"
+        );
+        int locksAfterFirst = theaterApi.getLockMetadataCallCount();
+
+        // Retry with reversed seat order — canonical SHA-256 hash matches because seatIds are sorted
+        Booking replay = idempotentService.createBooking(
+                userId, showtimeId, List.of(vipSeatId, standardSeatId), "  idem-key-1  "
+        );
+
+        assertEquals(first.getBookingId(), replay.getBookingId());
+        assertEquals(1, bookingRepository.getBookingCount());
+        assertEquals(locksAfterFirst, theaterApi.getLockMetadataCallCount());
+        assertEquals(1, publishedEvents.size());
+    }
+
+    @Test
+    void createBookingRejectsSameIdempotencyKeyWithDifferentPayload() {
+        FakeBookingIdempotencyRepository idempotencyRepo = new FakeBookingIdempotencyRepository();
+        BookingService idempotentService = new BookingService(
+                bookingRepository,
+                theaterApi,
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                TransactionOperations.withoutTransaction(),
+                event -> {},
+                idempotencyRepo,
+                true
+        );
+
+        idempotentService.createBooking(userId, showtimeId, List.of(standardSeatId), "idem-key-2");
+
+        assertThrows(IdempotencyConflictException.class, () -> idempotentService.createBooking(
+                userId, showtimeId, List.of(vipSeatId), "idem-key-2"
+        ));
+        assertEquals(1, bookingRepository.getBookingCount());
+    }
+
+    @Test
+    void createBookingIsolatesIdempotencyKeyPerUserAndAllowsReuseAfterTtlExpiration() {
+        FakeBookingIdempotencyRepository idempotencyRepo = new FakeBookingIdempotencyRepository();
+        BookingService serviceAtNow = new BookingService(
+                bookingRepository,
+                theaterApi,
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                TransactionOperations.withoutTransaction(),
+                event -> {},
+                idempotencyRepo,
+                true
+        );
+
+        UUID otherUserId = UUID.randomUUID();
+        Booking user1First = serviceAtNow.createBooking(userId, showtimeId, List.of(standardSeatId), "shared-key");
+        Booking user2First = serviceAtNow.createBooking(otherUserId, showtimeId, List.of(vipSeatId), "shared-key");
+        assertNotEquals(user1First.getBookingId(), user2First.getBookingId());
+
+        // Advance clock 24h so key expires (with a showtime further in the future)
+        UUID laterShowtimeId = UUID.randomUUID();
+        theaterApi.setShowtimeSnapshot(new ShowtimeSnapshot(
+                laterShowtimeId,
+                auditoriumId,
+                NOW.plusSeconds(100_000),
+                new BigDecimal("100000.00"),
+                ShowtimeState.SCHEDULED,
+                List.of(new SeatSnapshot(standardSeatId, auditoriumId, "A", 1, SeatKind.STANDARD))
+        ));
+        BookingService serviceAfter24h = new BookingService(
+                bookingRepository,
+                theaterApi,
+                Clock.fixed(NOW.plusSeconds(86_400), ZoneOffset.UTC),
+                TransactionOperations.withoutTransaction(),
+                event -> {},
+                idempotencyRepo,
+                true
+        );
+
+        Booking renewed = serviceAfter24h.createBooking(userId, laterShowtimeId, List.of(standardSeatId), "shared-key");
+        assertNotEquals(user1First.getBookingId(), renewed.getBookingId());
+        assertEquals(3, bookingRepository.getBookingCount());
+    }
+
+    @Test
+    void createBookingSkipsIdempotencyWhenHeaderAbsentOrFeatureDisabledAndRejectsTooLongKey() {
+        FakeBookingIdempotencyRepository idempotencyRepo = new FakeBookingIdempotencyRepository();
+        BookingService enabledService = new BookingService(
+                bookingRepository,
+                theaterApi,
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                TransactionOperations.withoutTransaction(),
+                event -> {},
+                idempotencyRepo,
+                true
+        );
+
+        enabledService.createBooking(userId, showtimeId, List.of(standardSeatId), "   ");
+        assertEquals(0, idempotencyRepo.getInteractionCount());
+
+        assertThrows(IllegalArgumentException.class, () -> enabledService.createBooking(
+                userId, showtimeId, List.of(vipSeatId), "k".repeat(BookingService.MAX_IDEMPOTENCY_KEY_LENGTH + 1)
+        ));
+        assertEquals(0, idempotencyRepo.getInteractionCount());
+
+        BookingService disabledService = new BookingService(
+                bookingRepository,
+                theaterApi,
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                TransactionOperations.withoutTransaction(),
+                event -> {},
+                idempotencyRepo,
+                false
+        );
+        disabledService.createBooking(userId, showtimeId, List.of(vipSeatId), "ignored-when-disabled");
+        assertEquals(0, idempotencyRepo.getInteractionCount());
     }
 }
