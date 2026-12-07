@@ -248,6 +248,47 @@ class BookingQueryCountAndApiIntegrationTest {
                 .andExpect(jsonPath("$.data.status").value("CONFIRMED"));
     }
 
+    @Test
+    void idempotencyHeaderReplaysSameBookingAndReturns409OnPayloadMismatch() throws Exception {
+        UUID customerId = createUser(User.Role.CUSTOMER);
+        String token = jwtTokenService.issue(new AuthenticatedUser(customerId, User.Role.CUSTOMER));
+        UUID seat1 = seats.get(0).id();
+        UUID seat2 = seats.get(1).id();
+        String key = "idem-http-" + UUID.randomUUID();
+        String firstBody = """
+                {"showtimeId":"%s","seatIds":["%s"]}
+                """.formatted(showtime.id(), seat1);
+
+        String createdResponse = mockMvc.perform(post("/api/v1/bookings")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(firstBody))
+                .andExpect(status().isCreated())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        String bookingId = objectMapper.readTree(createdResponse).get("data").get("bookingId").asText();
+
+        mockMvc.perform(post("/api/v1/bookings")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(firstBody))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.bookingId").value(bookingId));
+
+        mockMvc.perform(post("/api/v1/bookings")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"showtimeId":"%s","seatIds":["%s"]}
+                                """.formatted(showtime.id(), seat2)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("IDEMPOTENCY_CONFLICT"));
+    }
+
     private UUID createUser(User.Role role) {
         UUID userId = UUID.randomUUID();
         jdbc.update(

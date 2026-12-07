@@ -209,11 +209,12 @@ Phải có các test:
 - Lấy `userId` từ `@AuthenticationPrincipal` (SecurityContext), kiểm tra quyền `Owner/Admin` trên `GET`/`DELETE /api/v1/bookings/{id}`.
 - Khóa chia sẻ `FOR SHARE` (`PESSIMISTIC_READ`) cho đặt vé, ranh giới transaction tinh gọn (`TransactionOperations`), kiểm tra ghế trống batch `IN` ($O(1)$).
 - Hủy mềm (`CONFIRMED`/`CANCELLED`, `bookingCode`, `cancelled_at`, `released_at`, partial unique index `uq_active_booking_seat`), khóa `PESSIMISTIC_WRITE` khi hủy và quy tắc chặn hủy `< 30 phút` trước giờ chiếu.
-- Chuẩn hóa toàn bộ lỗi JSON `ErrorResponse` (`409 SEAT_ALREADY_BOOKED`, `422 BOOKING_CANNOT_BE_CANCELLED`, `404 BOOKING_NOT_FOUND` / `SHOWTIME_NOT_FOUND`, `422 VALIDATION_ERROR`) và Response Envelope `{ data }` / `{ data, pagination, meta }`.
+- Chuẩn hóa toàn bộ lỗi JSON `ErrorResponse` (`409 SEAT_ALREADY_BOOKED`, `409 IDEMPOTENCY_CONFLICT`, `422 BOOKING_CANNOT_BE_CANCELLED`, `404 BOOKING_NOT_FOUND` / `SHOWTIME_NOT_FOUND`, `422 VALIDATION_ERROR`) và Response Envelope `{ data }` / `{ data, pagination, meta }`.
+- Tính lũy thừa (`Idempotency-Key` tùy chọn trên `POST /api/v1/bookings` + SHA-256 request fingerprint + TTL 24h + `INSERT ... ON CONFLICT DO UPDATE WHERE`, Migration `V10`, cờ `cinema.booking.idempotency.enabled`, 0% overhead khi không gửi header).
 - DTO Projection & phân trang $O(1)$ cho `GET /api/v1/bookings`, `GET /api/v1/bookings/me`, và API Admin `GET /api/v1/admin/bookings` (lọc `status`, `userId`, `showtimeId`) kèm Migration `V11`.
 - Phát Spring Domain Events (`BookingCreatedEvent`, `BookingCancelledEvent`) cho đồng bộ Cache `AFTER_COMMIT`.
-- Unit tests, controller tests, `ArchitectureTest` và integration tests trên PostgreSQL 17 Testcontainers (đồng thời tranh ghế, đặt chéo, rollback nhóm ghế, query-count $O(1)$); kiểm thử tải Phase 2 dùng bộ `load_test_v2/`.
+- Unit tests, controller tests, `ArchitectureTest` và integration tests trên PostgreSQL 17 Testcontainers (đồng thời tranh ghế, đặt chéo, rollback nhóm ghế, bão 12 request `Idempotency-Key`, query-count $O(1)$); kiểm thử tải Phase 2 dùng bộ `load_test_v2/`.
 
-### Còn cần hoàn thiện theo kế hoạch Phase 2
+### Trạng thái kế hoạch Phase 2 (Thành viên 1)
 
-- Tính lũy thừa (`Idempotency-Key` + SHA-256 request fingerprint, Migration `V10`, Task **B5**).
+- Đã hoàn tất đầy đủ 6/6 hạng mục **B1 → B6** trong phạm vi Booking Write Path, Concurrency Engine & Database Correctness.
