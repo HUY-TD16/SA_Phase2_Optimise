@@ -1,5 +1,8 @@
 package com.example.cinema.redis;
 
+import com.example.cinema.config.JwtTokenService;
+import com.example.cinema.modules.identity.business.AuthenticatedUser;
+import com.example.cinema.modules.identity.business.User;
 import com.example.cinema.modules.movie.business.AgeRating;
 import com.example.cinema.modules.movie.business.MovieStatus;
 import com.example.cinema.modules.movie.data.MovieEntity;
@@ -23,6 +26,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -32,6 +37,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -58,6 +64,12 @@ class RedisResilienceFallbackIntegrationTest {
 
     @Autowired
     private RedisCircuitBreaker circuitBreaker;
+
+    @Autowired
+    private JwtTokenService jwtTokenService;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     @Autowired
     private SpringDataMovieRepository movieRepository;
@@ -112,5 +124,35 @@ class RedisResilienceFallbackIntegrationTest {
         mockMvc.perform(get("/api/v1/admin/auditoriums").with(user("admin").roles("ADMIN")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data").isArray());
+
+        UUID customerId = UUID.randomUUID();
+        jdbcTemplate.update("""
+                INSERT INTO users (id, username, password_hash, role, created_at, updated_at)
+                VALUES (?, ?, 'test-hash', 'CUSTOMER', now(), now())
+                """, customerId, "res-" + customerId);
+        String customerToken = "Bearer " + jwtTokenService.issue(
+                new AuthenticatedUser(customerId, User.Role.CUSTOMER));
+
+        // Explicit seat hold reports 503 when Redis is down
+        mockMvc.perform(post("/api/v1/showtimes/{id}/seats/holds", showtimeId)
+                        .header("Authorization", customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"seatIds\":[\"" + seatId + "\"]}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error.code").value("SEAT_HOLD_UNAVAILABLE"));
+
+        // Direct booking fails open to PostgreSQL and enforces DB unique constraint
+        mockMvc.perform(post("/api/v1/bookings")
+                        .header("Authorization", customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"showtimeId\":\"" + showtimeId + "\",\"seatIds\":[\"" + seatId + "\"]}"))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(post("/api/v1/bookings")
+                        .header("Authorization", customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"showtimeId\":\"" + showtimeId + "\",\"seatIds\":[\"" + seatId + "\"]}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("SEAT_ALREADY_BOOKED"));
     }
 }

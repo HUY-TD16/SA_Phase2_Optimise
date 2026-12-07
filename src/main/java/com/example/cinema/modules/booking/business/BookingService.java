@@ -1,6 +1,7 @@
 package com.example.cinema.modules.booking.business;
 
 import com.example.cinema.cache.BookedSeatCachePort;
+import com.example.cinema.cache.SeatHoldPort;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi;
 import com.example.cinema.modules.theater.business.ShowtimeNotFoundException;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.SeatKind;
@@ -8,9 +9,12 @@ import com.example.cinema.modules.theater.business.ShowtimeModuleApi.SeatSnapsho
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeMetadata;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeSnapshot;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeState;
+import com.example.cinema.shared.events.BookingCancelledEvent;
+import com.example.cinema.shared.events.BookingCreatedEvent;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionOperations;
@@ -39,20 +43,26 @@ public class BookingService {
     private final Clock clock;
     private final TransactionOperations transactionOperations;
     private final BookedSeatCachePort bookedSeatCache;
+    private final SeatHoldPort seatHoldPort;
+    private final ApplicationEventPublisher eventPublisher;
 
     @Autowired
     public BookingService(
             BookingRepository bookingRepository,
             ShowtimeModuleApi showtimeModuleApi,
             ObjectProvider<TransactionOperations> transactionOperationsProvider,
-            ObjectProvider<BookedSeatCachePort> bookedSeatCacheProvider
+            ObjectProvider<BookedSeatCachePort> bookedSeatCacheProvider,
+            ObjectProvider<SeatHoldPort> seatHoldPortProvider,
+            ObjectProvider<ApplicationEventPublisher> eventPublisherProvider
     ) {
         this(
                 bookingRepository,
                 showtimeModuleApi,
                 Clock.systemUTC(),
                 transactionOperationsProvider.getIfAvailable(TransactionOperations::withoutTransaction),
-                bookedSeatCacheProvider.getIfAvailable(() -> BookedSeatCachePort.NO_OP)
+                bookedSeatCacheProvider.getIfAvailable(() -> BookedSeatCachePort.NO_OP),
+                seatHoldPortProvider.getIfAvailable(() -> SeatHoldPort.NO_OP),
+                eventPublisherProvider.getIfAvailable()
         );
     }
 
@@ -62,7 +72,7 @@ public class BookingService {
             Clock clock
     ) {
         this(bookingRepository, showtimeModuleApi, clock,
-                TransactionOperations.withoutTransaction(), BookedSeatCachePort.NO_OP);
+                TransactionOperations.withoutTransaction(), BookedSeatCachePort.NO_OP, SeatHoldPort.NO_OP, null);
     }
 
     public BookingService(
@@ -71,7 +81,8 @@ public class BookingService {
             Clock clock,
             TransactionOperations transactionOperations
     ) {
-        this(bookingRepository, showtimeModuleApi, clock, transactionOperations, BookedSeatCachePort.NO_OP);
+        this(bookingRepository, showtimeModuleApi, clock, transactionOperations,
+                BookedSeatCachePort.NO_OP, SeatHoldPort.NO_OP, null);
     }
 
     public BookingService(
@@ -81,6 +92,19 @@ public class BookingService {
             TransactionOperations transactionOperations,
             BookedSeatCachePort bookedSeatCache
     ) {
+        this(bookingRepository, showtimeModuleApi, clock, transactionOperations,
+                bookedSeatCache, SeatHoldPort.NO_OP, null);
+    }
+
+    public BookingService(
+            BookingRepository bookingRepository,
+            ShowtimeModuleApi showtimeModuleApi,
+            Clock clock,
+            TransactionOperations transactionOperations,
+            BookedSeatCachePort bookedSeatCache,
+            SeatHoldPort seatHoldPort,
+            ApplicationEventPublisher eventPublisher
+    ) {
         this.bookingRepository = bookingRepository;
         this.showtimeModuleApi = showtimeModuleApi;
         this.clock = clock;
@@ -88,28 +112,46 @@ public class BookingService {
                 ? transactionOperations
                 : TransactionOperations.withoutTransaction();
         this.bookedSeatCache = bookedSeatCache != null ? bookedSeatCache : BookedSeatCachePort.NO_OP;
+        this.seatHoldPort = seatHoldPort != null ? seatHoldPort : SeatHoldPort.NO_OP;
+        this.eventPublisher = eventPublisher;
     }
 
     public Booking createBooking(UUID userId, UUID showtimeId, List<UUID> seatIds) {
         validateBookingRequest(userId, showtimeId, seatIds);
         List<UUID> sortedSeatIds = seatIds.stream().sorted().toList();
-        List<SeatSnapshot> sortedSeats = validateAndSortSeatSnapshots(
-                showtimeModuleApi.getSeatSnapshots(sortedSeatIds),
-                sortedSeatIds
-        );
 
-        return transactionOperations.execute(status -> {
-            ShowtimeMetadata showtime = showtimeModuleApi.lockShowtimeMetadataForBooking(showtimeId);
-            validateShowtime(showtime, showtimeId);
-            validateSeatAuditoriums(showtime, sortedSeats);
-            validateSeatAvailable(sortedSeatIds, showtimeId);
+        SeatHoldPort.BookingAcquisition acquisition = seatHoldPort.acquireForBooking(showtimeId, sortedSeatIds, userId);
+        if (acquisition.isConflict()) {
+            throw new SeatAlreadyBookedException("Seat has already been booked");
+        }
 
-            List<bookingSeat> bookingSeats = createBookingSeats(showtime, sortedSeats);
-            BigDecimal totalAmount = getTotalAmount(bookingSeats);
+        try {
+            List<SeatSnapshot> sortedSeats = validateAndSortSeatSnapshots(
+                    showtimeModuleApi.getSeatSnapshots(sortedSeatIds),
+                    sortedSeatIds
+            );
 
-            Booking booking = new Booking(userId, showtimeId, bookingSeats, totalAmount);
-            return bookingRepository.save(booking);
-        });
+            Booking saved = transactionOperations.execute(status -> {
+                ShowtimeMetadata showtime = showtimeModuleApi.lockShowtimeMetadataForBooking(showtimeId);
+                validateShowtime(showtime, showtimeId);
+                validateSeatAuditoriums(showtime, sortedSeats);
+                validateSeatAvailable(sortedSeatIds, showtimeId);
+
+                List<bookingSeat> bookingSeats = createBookingSeats(showtime, sortedSeats);
+                BigDecimal totalAmount = getTotalAmount(bookingSeats);
+
+                Booking booking = new Booking(userId, showtimeId, bookingSeats, totalAmount);
+                Booking persisted = bookingRepository.save(booking);
+                publishEvent(new BookingCreatedEvent(persisted.getBookingId(), showtimeId, sortedSeatIds));
+                return persisted;
+            });
+            seatHoldPort.markSeatsBooked(showtimeId, sortedSeatIds);
+            return saved;
+        } catch (RuntimeException ex) {
+            boolean restorePreviousHolds = !(ex instanceof SeatAlreadyBookedException);
+            seatHoldPort.releaseBookingLock(showtimeId, acquisition, restorePreviousHolds);
+            throw ex;
+        }
     }
 
     private void validateSeatAvailable(List<UUID> seatIds, UUID showtimeId) {
@@ -145,6 +187,16 @@ public class BookingService {
         }
 
         bookingRepository.cancel(booking, now);
+        List<UUID> releasedSeatIds = booking.getSeats().stream()
+                .map(bookingSeat::getSeatId)
+                .toList();
+        publishEvent(new BookingCancelledEvent(booking.getBookingId(), booking.getShowtimeId(), releasedSeatIds));
+    }
+
+    private void publishEvent(Object event) {
+        if (eventPublisher != null) {
+            eventPublisher.publishEvent(event);
+        }
     }
 
     public List<Booking> getBookingsByUserId(UUID userId) {
