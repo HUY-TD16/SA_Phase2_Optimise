@@ -4,6 +4,7 @@ import com.example.cinema.cache.BookedSeatCachePort;
 import com.example.cinema.cache.CacheNames;
 import com.example.cinema.cache.L1CacheConfig;
 import com.example.cinema.cache.L1CacheProperties;
+import com.example.cinema.cache.SeatHoldPort;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Ticker;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -25,7 +26,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 
 @Configuration
 @ConditionalOnProperty(name = "cinema.cache.l2.enabled", havingValue = "true")
-@EnableConfigurationProperties(L2CacheProperties.class)
+@EnableConfigurationProperties({L2CacheProperties.class, SeatHoldProperties.class})
 public class L2RedisCacheConfig {
 
     private static final List<String> ALL_CACHE_NAMES = List.of(
@@ -96,7 +97,19 @@ public class L2RedisCacheConfig {
     }
 
     @Bean
-    public BookingSeatCacheEventListener bookingSeatCacheEventListener(BookedSeatCachePort bookedSeatCachePort) {
-        return new BookingSeatCacheEventListener(bookedSeatCachePort);
+    public SeatHoldPort redisSeatHoldService(
+            StringRedisTemplate stringRedisTemplate,
+            SeatHoldProperties seatHoldProperties,
+            RedisCircuitBreaker circuitBreaker
+    ) {
+        return new RedisSeatHoldService(stringRedisTemplate, seatHoldProperties, circuitBreaker);
+    }
+
+    @Bean
+    public BookingSeatCacheEventListener bookingSeatCacheEventListener(
+            BookedSeatCachePort bookedSeatCachePort,
+            SeatHoldPort seatHoldPort
+    ) {
+        return new BookingSeatCacheEventListener(bookedSeatCachePort, seatHoldPort);
     }
 }
