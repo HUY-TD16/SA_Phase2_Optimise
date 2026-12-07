@@ -37,8 +37,8 @@ const errors = new Rate('t31_errors');
 const latency = new Trend('t31_latency', true);
 export const options = {
   scenarios: {
-    ...(warmup ? { warmup: { executor: 'constant-vus', vus, duration: `${warmup}s`, exec: 'traffic' } } : {}),
-    measure: { executor: 'constant-vus', vus, duration: `${duration}s`, startTime: warmup ? `${warmup + 1}s` : '0s', exec: 'traffic' },
+    ...(warmup ? { warmup: { executor: 'constant-vus', vus, duration: `${warmup}s`, gracefulStop: '1s', exec: 'traffic' } } : {}),
+    measure: { executor: 'constant-vus', vus, duration: `${duration}s`, startTime: warmup ? `${warmup + 2}s` : '0s', gracefulStop: '2s', exec: 'traffic' },
   },
   thresholds: { t31_errors: ['rate<0.05'] },
   summaryTrendStats: ['avg', 'med', 'p(95)', 'p(99)', 'max'],
@@ -50,7 +50,7 @@ export function traffic() {
     : slot === 1 ? `/api/v1/movies/${data.movieIds[n % data.movieIds.length]}`
     : slot === 2 ? `/api/v1/showtimes?movieId=${data.dailyMovieIds[n % data.dailyMovieIds.length]}&date=${data.showtimeDate}`
     : `/api/v1/showtimes/${data.seatMapShowtimeId}/seats`;
-  const response = http.get(base + route, { headers: { 'Accept-Encoding': 'gzip, deflate' } });
+  const response = http.get(base + route, { headers: { 'Accept-Encoding': 'gzip, deflate' }, timeout: '5s' });
   if (exec.scenario.name === 'measure') {
     requests.add(1);
     errors.add(response.status !== 200);
@@ -104,7 +104,32 @@ def stop_process(process):
             process.wait()
 
 
-def start_profile(name, virtual, pool, gzip, nodes, jar, output):
+def build_nginx_config(output):
+    return (
+        f"pid {output / 't31-nginx.pid'}; worker_processes 1; events {{ worker_connections 2048; }} "
+        "http { upstream cinema { keepalive 64; server 127.0.0.1:8081; server 127.0.0.1:8082; } "
+        "server { listen 127.0.0.1:8080; location / { proxy_pass http://cinema; "
+        "proxy_http_version 1.1; proxy_set_header Connection \"\"; } } }\n"
+    )
+
+
+def warm_routes(fixtures_path, port=8080):
+    data = json.loads(pathlib.Path(fixtures_path).read_text(encoding="utf-8"))
+    routes = [
+        "/api/v1/movies?page=1&pageSize=20",
+        f"/api/v1/movies/{data['movieIds'][0]}",
+        f"/api/v1/showtimes?movieId={data['dailyMovieIds'][0]}&date={data['showtimeDate']}",
+        f"/api/v1/showtimes/{data['seatMapShowtimeId']}/seats",
+    ]
+    for route in routes:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}{route}", timeout=5) as res:
+                res.read()
+        except Exception:
+            pass
+
+
+def start_profile(name, virtual, pool, gzip, nodes, jar, output, fixtures=None):
     processes = []
     logs = []
     ports = [8080] if nodes == 1 else [8081, 8082]
@@ -114,6 +139,7 @@ def start_profile(name, virtual, pool, gzip, nodes, jar, output):
                    "VIRTUAL_THREADS_ENABLED": str(virtual).lower(),
                    "DB_POOL_MAX_SIZE": str(pool // nodes),
                    "DB_POOL_MIN_IDLE": str(min(5, pool // nodes)),
+                   "DB_POOL_CONNECTION_TIMEOUT_MS": "3000",
                    "SERVER_COMPRESSION_ENABLED": str(gzip).lower(),
                    "AUTH_RATE_LIMIT_ENABLED": "true", "JWT_REVOCATION_ENABLED": "true"}
             heap = 768 if nodes == 1 else 384
@@ -121,21 +147,21 @@ def start_profile(name, virtual, pool, gzip, nodes, jar, output):
             log_path = output / f"api-{name}-{port}.log"
             stream = log_path.open("w", encoding="utf-8")
             logs.append(stream)
-            process = subprocess.Popen(["java", f"-Xms{initial_heap}m", f"-Xmx{heap}m", "-XX:+UseG1GC", "-jar", str(jar)],
-                                       env=env, stdout=stream, stderr=subprocess.STDOUT)
+            cmd = ["java", f"-Xms{initial_heap}m", f"-Xmx{heap}m", "-XX:+UseContainerSupport",
+                   "-XX:+UseG1GC", "-XX:+ExitOnOutOfMemoryError", "-jar", str(jar)]
+            process = subprocess.Popen(cmd, env=env, stdout=stream, stderr=subprocess.STDOUT)
             processes.append(process)
             wait_ready(port, log_path)
         if nodes == 2:
             config = output / "t31-nginx.conf"
-            config.write_text(f"pid {output / 't31-nginx.pid'}; worker_processes 1; events {{ worker_connections 2048; }} "
-                              "http { upstream cinema { server 127.0.0.1:8081; server 127.0.0.1:8082; } "
-                              "server { listen 127.0.0.1:8080; location / { proxy_pass http://cinema; } } }\n",
-                              encoding="utf-8")
+            config.write_text(build_nginx_config(output), encoding="utf-8")
             stream = (output / "nginx.log").open("a", encoding="utf-8")
             logs.append(stream)
             processes.append(subprocess.Popen(["nginx", "-c", str(config), "-g", "daemon off;"],
                                               stdout=stream, stderr=subprocess.STDOUT))
             wait_ready(8080, output / "nginx.log")
+        if fixtures:
+            warm_routes(fixtures, 8080)
         return processes, logs, ports
     except Exception:
         for process in reversed(processes):
@@ -254,7 +280,7 @@ def main():
     for profile in PROFILES:
         name, virtual, pool, gzip, nodes = profile
         subprocess.run(["redis-cli", "FLUSHALL"], check=True)
-        processes, logs, ports = start_profile(name, virtual, pool, gzip, nodes, args.jar, args.output)
+        processes, logs, ports = start_profile(name, virtual, pool, gzip, nodes, args.jar, args.output, args.fixtures)
         try:
             for vus in VUS:
                 for repeat in range(1, REPEATS + 1):

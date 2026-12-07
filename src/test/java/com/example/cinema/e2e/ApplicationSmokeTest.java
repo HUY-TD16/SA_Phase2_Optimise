@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.example.cinema.config.DemoAdminSeeder;
 import com.example.cinema.config.JwtTokenService;
 import com.example.cinema.modules.booking.api.BookingController;
+import com.example.cinema.modules.booking.api.ShowtimeSeatController;
 import com.example.cinema.modules.booking.business.BookingRepository;
 import com.example.cinema.modules.booking.business.BookingService;
 import com.example.cinema.modules.identity.api.LoginResponse;
@@ -123,6 +124,7 @@ class ApplicationSmokeTest {
     void bookingModuleStartsAndServesAuthenticatedRequests() {
         assertThat(applicationContext.getBeansOfType(BookingService.class)).hasSize(1);
         assertThat(applicationContext.getBeansOfType(BookingController.class)).hasSize(1);
+        assertThat(applicationContext.getBeansOfType(ShowtimeSeatController.class)).hasSize(1);
 
         UUID userId = UUID.randomUUID();
         when(bookingRepository.findAllByUserId(userId)).thenReturn(List.of());
