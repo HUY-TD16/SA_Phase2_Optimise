@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -30,10 +31,11 @@ public class BookingController {
     @PostMapping
     public ResponseEntity<BookingResponseEnvelope<BookingDetailResponse>> create(
             @RequestBody CreateBookingRequest request,
-            @AuthenticationPrincipal UUID userId
+            @AuthenticationPrincipal UUID userId,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey
     ) {
         BookingDetailResponse detail = BookingDetailResponse.from(
-                bookingService.createBooking(userId, request.getShowtimeId(), request.getSeatIds()));
+                bookingService.createBooking(userId, request.getShowtimeId(), request.getSeatIds(), idempotencyKey));
         return ResponseEntity.status(HttpStatus.CREATED).body(BookingResponseEnvelope.of(detail));
     }
 

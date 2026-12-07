@@ -28,6 +28,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -71,14 +72,14 @@ class BookingControllerTest {
                 BookingStatus.CONFIRMED,
                 null
         );
-        when(bookingService.createBooking(userId, showtimeId, List.of(seatId))).thenReturn(created);
+        when(bookingService.createBooking(userId, showtimeId, List.of(seatId), null)).thenReturn(created);
 
         CreateBookingRequest request = new CreateBookingRequest();
         request.setShowtimeId(showtimeId);
         request.setSeatIds(List.of(seatId));
 
         ResponseEntity<BookingResponseEnvelope<BookingDetailResponse>> response =
-                bookingController.create(request, userId);
+                bookingController.create(request, userId, null);
 
         assertEquals(HttpStatus.CREATED, response.getStatusCode());
         JsonNode json = objectMapper.readTree(objectMapper.writeValueAsString(response.getBody()));
@@ -90,6 +91,40 @@ class BookingControllerTest {
         assertEquals(showtimeId.toString(), data.get("showtimeId").asText());
         assertEquals(1, data.get("seats").size());
         assertTrue(data.get("cancelledAt").isNull());
+    }
+
+    @Test
+    void createForwardsOptionalIdempotencyKeyHeaderToBookingService() throws Exception {
+        var createMethod = BookingController.class.getMethod(
+                "create", CreateBookingRequest.class, UUID.class, String.class);
+        RequestHeader headerAnnotation = createMethod.getParameters()[2].getAnnotation(RequestHeader.class);
+        assertEquals("Idempotency-Key", headerAnnotation.value());
+        assertFalse(headerAnnotation.required());
+
+        UUID userId = UUID.randomUUID();
+        UUID showtimeId = UUID.randomUUID();
+        UUID seatId = UUID.randomUUID();
+        UUID bookingId = UUID.randomUUID();
+        Booking created = new Booking(
+                bookingId,
+                userId,
+                showtimeId,
+                List.of(new bookingSeat(seatId, new BigDecimal("100000.00"))),
+                new BigDecimal("100000.00")
+        );
+        when(bookingService.createBooking(userId, showtimeId, List.of(seatId), "idem-header-1"))
+                .thenReturn(created);
+
+        CreateBookingRequest request = new CreateBookingRequest();
+        request.setShowtimeId(showtimeId);
+        request.setSeatIds(List.of(seatId));
+
+        ResponseEntity<BookingResponseEnvelope<BookingDetailResponse>> response =
+                bookingController.create(request, userId, "idem-header-1");
+
+        assertEquals(HttpStatus.CREATED, response.getStatusCode());
+        assertEquals(bookingId, response.getBody().data().getBookingId());
+        verify(bookingService).createBooking(userId, showtimeId, List.of(seatId), "idem-header-1");
     }
 
     @Test
