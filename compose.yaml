@@ -33,8 +33,10 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:-cinema}
       AUTH_RATE_LIMIT_ENABLED: ${AUTH_RATE_LIMIT_ENABLED:-true}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
+      REDIS_HOST: ${REDIS_HOST:-redis}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      CINEMA_CACHE_L1_ENABLED: ${CINEMA_CACHE_L1_ENABLED:-true}
+      CINEMA_CACHE_L2_ENABLED: ${CINEMA_CACHE_L2_ENABLED:-true}
       VIRTUAL_THREADS_ENABLED: ${VIRTUAL_THREADS_ENABLED:-true}
       DB_POOL_MAX_SIZE: ${DB_POOL_MAX_SIZE:-30}
       DB_POOL_MIN_IDLE: ${DB_POOL_MIN_IDLE:-10}
@@ -61,12 +63,15 @@ services:
 
   redis:
     image: redis:7-alpine
-    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    command: ["redis-server", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10
+    ports:
+      - "127.0.0.1:6379:6379"
+    mem_limit: 320m
 
   prometheus:
     image: prom/prometheus:v2.53.3
