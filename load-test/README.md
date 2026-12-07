@@ -45,15 +45,18 @@ k6 run --include-system-env-vars load-test/booking.js
 
 ## Tranh ghế
 
-Mỗi lượt dùng nhiều user tranh đúng một ghế: kỳ vọng một 201 và N−1 lỗi 409 có mã `SEAT_ALREADY_BOOKED`. Dùng `CONTENTION_RUN_INDEX` khác nhau từ 1 tới 9 để mỗi lượt có ghế mới. Giữ booking thắng lại để đối chiếu PostgreSQL bằng `verify-contention.sql`; sau khi đã lưu bằng chứng mới dọn dữ liệu lượt thử.
+Mỗi lượt dùng nhiều user tranh đúng **một ghế riêng**: với `CONTENTION_ITERATIONS` từ 50–200 cho mỗi VU, kỳ vọng đúng một 201 và `VUS × CONTENTION_ITERATIONS − 1` lỗi 409 có mã `SEAT_ALREADY_BOOKED`. Dùng `CONTENTION_RUN_INDEX` khác nhau từ 1 tới 9 để mỗi lượt có ghế mới. `run-baseline.py` tự chạy `verify-contention.sql` sau mỗi lượt và lưu `*-verify.log`; SQL trả lỗi nếu không đúng một winner/ghế, có ghế đang giữ trùng hoặc ghế của booking đã hủy chưa được giải phóng. Chỉ dọn dữ liệu sau khi đã lưu bằng chứng.
 
 ~~~bash
 export VUS=10
 export CONTENTION_RUN_INDEX=1
+export CONTENTION_ITERATIONS=50 # tăng tối đa 200 để kiểm tra kéo dài
 k6 run --include-system-env-vars load-test/contention.js
 ~~~
 
 Chạy ma trận 10/25/50 VU, ba lượt mỗi mức, với index 1–9. Không chạy lại cùng index trước khi hoàn tất vì ghế của lượt thắng vẫn được giữ.
+
+Các bài tải đọc/booking/mixed dùng Open Model (`constant-arrival-rate`) theo mặc định. Với mixed, đặt `SCENARIO_MODE=spike` để tăng tải đột ngột hoặc `SCENARIO_MODE=soak` cùng `DURATION_SECONDS` dài hơn để kiểm tra ổn định; tỷ lệ request là 80% đọc, 15% đặt vé, 5% lịch sử/hủy. `cleanup.mjs` bỏ qua booking đã hủy mềm và giữ dữ liệu lịch sử; chạy với `--after-contention-db-check` nếu muốn dọn cả user tranh ghế sau khi đã xác minh DB.
 
 ## Baseline lặp và tài nguyên trên Kaggle/Linux
 

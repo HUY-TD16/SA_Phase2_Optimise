@@ -110,7 +110,12 @@ export function cleanupUsers(users) {
             const id = booking.bookingId || booking.id;
             if (!id) fail('Booking list did not return bookingId');
             const cancelled = request('DELETE', '/api/v1/bookings/' + id, null,
-                user.token, [200, 204], 'cleanup', 'cleanup');
+                user.token, [200, 204, 422], 'cleanup', 'cleanup');
+            if (cancelled.status === 422) {
+                const error = parse(cancelled)?.error;
+                if (error?.code === 'BOOKING_CANNOT_BE_CANCELLED'
+                        && /already been cancelled/i.test(error.message || '')) continue;
+            }
             if (![200, 204].includes(cancelled.status)) fail('Fixture booking cleanup failed');
         }
     }

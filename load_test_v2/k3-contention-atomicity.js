@@ -1,13 +1,16 @@
 // K3: Multi-Wave Seat Contention, Reverse-Order Partial-Overlap Rollback & Soft-Delete Rules
 import http from 'k6/http';
 import exec from 'k6/execution';
-import { check } from 'k6';
+import { check, fail } from 'k6';
 import { Counter, Rate } from 'k6/metrics';
 import { BASE, STRICT_PHASE2, apiRequest, buildSummary, expectedConflicts409, extractBookingId, extractErrorCode, legacyConflicts, loadFixtures, parseJson, successfulBookings, unwrapList } from './lib/common.js';
 
 const saved = loadFixtures();
 const VUS = Math.min(Number(__ENV.CONTENTION_VUS || 40), saved.contenders.length);
-const WAVES = Math.min(Number(__ENV.CONTENTION_WAVES || 25), saved.singleContentionSeatIds.length);
+const WAVES = Number(__ENV.CONTENTION_WAVES || Math.min(50, saved.singleContentionSeatIds.length));
+if (!Number.isInteger(WAVES) || WAVES < 1 || WAVES > 200 || WAVES > saved.singleContentionSeatIds.length) {
+    fail('CONTENTION_WAVES must be an integer up to 200 and no larger than the seeded seat pool');
+}
 const OVERLAP_WAVES = Math.min(Number(__ENV.OVERLAP_WAVES || 15), saved.overlapPairs.length);
 
 const winners = new Counter('single_seat_winners');
@@ -18,8 +21,8 @@ const cancelUnder30mBlocked = new Rate('cancel_under_30m_blocked_ok');
 
 export const options = {
     scenarios: {
-        single_seat_waves: { executor: 'per-vu-iterations', vus: VUS, iterations: WAVES, maxDuration: '120s', exec: 'singleSeatWave' },
-        partial_overlap: { executor: 'per-vu-iterations', vus: 1, iterations: OVERLAP_WAVES, startTime: '2s', maxDuration: '120s', exec: 'overlapWave' },
+        single_seat_waves: { executor: 'per-vu-iterations', vus: VUS, iterations: WAVES, maxDuration: __ENV.CONTENTION_MAX_DURATION || '600s', exec: 'singleSeatWave' },
+        partial_overlap: { executor: 'per-vu-iterations', vus: 1, iterations: OVERLAP_WAVES, startTime: '2s', maxDuration: __ENV.CONTENTION_MAX_DURATION || '600s', exec: 'overlapWave' },
         lifecycle_rules: { executor: 'per-vu-iterations', vus: 1, iterations: 1, startTime: '4s', maxDuration: '60s', exec: 'lifecycleRules' },
     },
     thresholds: Object.assign(

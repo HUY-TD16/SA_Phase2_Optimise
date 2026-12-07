@@ -1,6 +1,10 @@
 package com.example.cinema.config;
 
 import com.example.cinema.modules.identity.business.AuthenticatedUser;
+import com.example.cinema.shared.api.ErrorResponse;
+import com.example.cinema.shared.api.RequestIdFilter;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lettuce.core.RedisException;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -8,6 +12,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.List;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContext;
@@ -24,20 +29,29 @@ final class JwtAuthenticationFilter extends OncePerRequestFilter {
     private final JwtTokenService jwtTokenService;
     private final AuthenticationEntryPoint authenticationEntryPoint;
     private final RequestMatcher publicRoutes;
+    private final JwtRevocationService revocationService;
+    private final ObjectMapper objectMapper;
 
     JwtAuthenticationFilter(
             JwtTokenService jwtTokenService,
             AuthenticationEntryPoint authenticationEntryPoint,
-            RequestMatcher publicRoutes
+            RequestMatcher publicRoutes,
+            JwtRevocationService revocationService,
+            ObjectMapper objectMapper
     ) {
         this.jwtTokenService = jwtTokenService;
         this.authenticationEntryPoint = authenticationEntryPoint;
         this.publicRoutes = publicRoutes;
+        this.revocationService = revocationService;
+        this.objectMapper = objectMapper;
     }
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return publicRoutes.matches(request);
+        String authorization = request.getHeader(HttpHeaders.AUTHORIZATION);
+        return publicRoutes.matches(request)
+                && (authorization == null
+                || !authorization.regionMatches(true, 0, BEARER_PREFIX, 0, BEARER_PREFIX.length()));
     }
 
     @Override
@@ -54,11 +68,34 @@ final class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         AuthenticatedUser user;
         try {
-            user = jwtTokenService.verify(authorization.substring(BEARER_PREFIX.length()));
+            JwtTokenService.VerifiedToken token = jwtTokenService.verifyDetails(
+                    authorization.substring(BEARER_PREFIX.length()));
+            if (revocationService != null && revocationService.isRevoked(token.tokenId())) {
+                throw new BadCredentialsException("Bearer token has been revoked");
+            }
+            user = token.user();
         } catch (JwtException exception) {
+            if (publicRoutes.matches(request)) {
+                SecurityContextHolder.clearContext();
+                chain.doFilter(request, response);
+                return;
+            }
             SecurityContextHolder.clearContext();
             authenticationEntryPoint.commence(request, response,
                     new BadCredentialsException("Bearer token is invalid", exception));
+            return;
+        } catch (BadCredentialsException exception) {
+            SecurityContextHolder.clearContext();
+            authenticationEntryPoint.commence(request, response,
+                    new BadCredentialsException("Bearer token is invalid", exception));
+            return;
+        } catch (RedisException exception) {
+            SecurityContextHolder.clearContext();
+            response.setStatus(503);
+            response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+            objectMapper.writeValue(response.getOutputStream(), ErrorResponse.of(
+                    "TOKEN_REVOCATION_UNAVAILABLE", "Authentication is temporarily unavailable",
+                    RequestIdFilter.get(request)));
             return;
         }
 

@@ -8,10 +8,10 @@ Bộ kiểm thử tải Open-Model chuyên dụng cho **Kaggle CPU (4 vCPU)** nh
 | :--- | :--- | :--- |
 | **`k1-read-scalability.js`** | Partial Index, SQL filter, giảm GC `/seats`, GZIP, Caffeine L1 + Redis L2, `@CacheEvict` | Max RPS (`400 → 2.400 req/s`), `seat_map_p95`, `cache_invalidation_verified` |
 | **`k2-parallel-booking.js`** | Đổi `FOR UPDATE` sang Shared Lock (`PESSIMISTIC_READ`), Batch `IN`, Lean Snapshot, JDBC Batch, HikariCP/Virtual Threads | **`successfulBookingsPerSec` (`201/s`)** cho đơn 4 ghế rời nhau trên cùng 1 suất nóng |
-| **`k3-contention-atomicity.js`** | 25–60 vòng tranh 1 ghế, đặt chéo 4 ghế ngược thứ tự, đua 2 lệnh hủy, Soft Delete & luật `<30 phút` | `409 SEAT_ALREADY_BOOKED` vs lỗi cũ `400/500`, Atomic Rollback, `0` Deadlock, `verify-invariants.sql` |
+| **`k3-contention-atomicity.js`** | 50–200 vòng tranh 1 ghế (cấu hình `CONTENTION_WAVES` khi seed và đo), đặt chéo 4 ghế ngược thứ tự, đua 2 lệnh hủy, Soft Delete & luật `<30 phút` | `409 SEAT_ALREADY_BOOKED` vs lỗi cũ `400/500`, Atomic Rollback, `0` Deadlock, `verify-invariants.sql` |
 | **`k4-history-pagination.js`** | Triệt tiêu `1+N` queries lịch sử đặt vé (100 / 500 / 2.000 đơn) & 30 phòng Admin + Pagination | Tỷ lệ `p95[2000]/p95[100] ~ 1.0x`, giảm Payload từ >130 KB về ~2 KB |
 | **`k5-resilience-security.js`** | `Idempotency-Key` storm, Rate Limit `429` chống BCrypt DoS `50 login/s`, Logout Blacklist, NIST | `attacker_blocked_429_rate`, `customer_p95_under_attack`, `idempotency_dedup_ok` |
-| **`k6-mixed-peak-soak.js`** | Tải hỗn hợp giờ cao điểm (75% Read, 15% Booking, 5% History, 5% Cancel) & Soak test | Tổng RPS, `reqs/CPU-sec`, GC pause ms, ổn định RAM/Pool |
+| **`k6-mixed-peak-soak.js`** | Tải hỗn hợp giờ cao điểm (80% Read, 15% Booking, 5% History/Cancel), Spike & Soak test | Tổng RPS, `reqs/CPU-sec`, GC pause ms, ổn định RAM/Pool |
 
 ## Cách chạy nhanh
 
@@ -22,6 +22,10 @@ Bộ kiểm thử tải Open-Model chuyên dụng cho **Kaggle CPU (4 vCPU)** nh
    python3 -B load_test_v2/run-phase2-benchmark.py --label phase2 --api-pids "$API_PID" --database-pid "$DB_PID"
    python3 -B load_test_v2/compare-results.py --before load_test_v2/results/<before> --after load_test_v2/results/<after>
    ```
+
+K6 dùng `MIXED_MODE=steady` theo mặc định. Để đo riêng Spike hoặc Soak, chạy lại `run-phase2-benchmark.py` với `--scenarios k6` và biến môi trường tương ứng: `MIXED_MODE=spike` (các bậc mặc định 0,5× → 1× → 3× → 1× `RATE`) hoặc `MIXED_MODE=soak SOAK_DURATION_SECONDS=600`. Tải giữ tỷ lệ 80% đọc, 15% đặt vé, 5% lịch sử/hủy. Để kiểm tra 200 vòng tranh ghế, đặt `CONTENTION_WAVES=200` **trước khi seed** và giữ biến này khi chạy K3; mặc định là 50 vòng (quick profile 15 vòng).
+
+Notebook lấy **bộ script đo từ `SUITE_REF`** và code backend từ `AFTER_REF`. Khi đo B4, hai ref phải trỏ tới commit đã chứa các thay đổi S6.1; nếu chỉ đổi `AFTER_REF`, notebook vẫn chạy bộ đo cũ. Ghi lại SHA của cả hai ref để so sánh các lần đo.
 
 ---
 

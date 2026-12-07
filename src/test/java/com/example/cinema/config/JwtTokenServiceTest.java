@@ -120,6 +120,23 @@ class JwtTokenServiceTest {
                 .isThrownBy(() -> new JwtTokenService(SECRET, 0, Clock.systemUTC()));
     }
 
+    @Test
+    void tokenIssuedBeforeJtiWasAddedCanStillBeIdentifiedForRevocation() {
+        JwtTokenService tokenService = new JwtTokenService(SECRET, 3600, Clock.systemUTC());
+        Instant now = Instant.now().minusSeconds(1);
+        JwtClaimsSet claims = JwtClaimsSet.builder()
+                .subject(UUID.randomUUID().toString())
+                .claim("role", "CUSTOMER")
+                .issuedAt(now)
+                .expiresAt(now.plusSeconds(3600))
+                .build();
+        JwtEncoder encoder = new NimbusJwtEncoder(new ImmutableSecret<SecurityContext>(secretKey()));
+        String legacy = encoder.encode(JwtEncoderParameters.from(
+                JwsHeader.with(MacAlgorithm.HS256).build(), claims)).getTokenValue();
+
+        assertThat(tokenService.verifyDetails(legacy).tokenId()).startsWith("legacy:");
+    }
+
     private static SecretKey secretKey() {
         return new SecretKeySpec(SECRET.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
     }

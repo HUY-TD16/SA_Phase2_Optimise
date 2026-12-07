@@ -16,8 +16,8 @@ public record CredentialsRequest(
         @Schema(description = "3–50 characters: letters, digits, dot, underscore, or hyphen", example = "alice_01")
         @NotNull @Size(min = 3, max = 50) @Pattern(regexp = "[a-zA-Z0-9._-]+")
         @JsonDeserialize(using = StrictStringDeserializer.class) String username,
-        @Schema(description = "Password containing 8–16 characters", example = "password1")
-        @NotNull @Size(min = 8, max = 16)
+        @Schema(description = "Password containing 8–128 characters", example = "password1")
+        @NotNull @PasswordLength
         @JsonDeserialize(using = StrictStringDeserializer.class) String password
 ) {
     public CredentialsRequest {
