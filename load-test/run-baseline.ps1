@@ -1,6 +1,6 @@
 param(
     [string]$K6 = 'k6',
-    [ValidateSet('movie-read','booking','contention')][string]$Scenario = 'movie-read',
+    [ValidateSet('movie-read','booking','contention','mixed-workload')][string]$Scenario = 'movie-read',
     [int[]]$Levels = @(10,25,50),
     [int]$Repeats = 3,
     [int]$ApiProcessId = 0,

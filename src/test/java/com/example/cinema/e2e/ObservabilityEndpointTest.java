@@ -46,5 +46,8 @@ class ObservabilityEndpointTest {
         assertThat(environment.getProperty("spring.threads.virtual.enabled", Boolean.class)).isTrue();
         assertThat(environment.getProperty("server.compression.enabled", Boolean.class)).isTrue();
         assertThat(environment.getProperty("spring.datasource.hikari.maximum-pool-size", Integer.class)).isEqualTo(30);
+        assertThat(environment.getProperty("spring.datasource.hikari.connection-timeout", Long.class)).isEqualTo(3000L);
+        assertThat(environment.getProperty("spring.jpa.properties.hibernate.jdbc.batch_size", Integer.class)).isEqualTo(25);
+        assertThat(environment.getProperty("spring.jpa.properties.hibernate.order_inserts", Boolean.class)).isTrue();
     }
 }

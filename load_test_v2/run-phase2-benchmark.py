@@ -63,10 +63,18 @@ def snap_redis():
 
 
 def snap_prom(base_url):
-    try:
-        with urllib.request.urlopen(base_url.rstrip("/") + "/actuator/prometheus", timeout=2) as r:
-            text = r.read().decode("utf-8", errors="replace") if r.status == 200 else ""
-    except Exception:
+    text = ""
+    url = base_url.rstrip("/") + "/actuator/prometheus"
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(url, timeout=5) as r:
+                text = r.read().decode("utf-8", errors="replace") if r.status == 200 else ""
+            if text:
+                break
+        except Exception:
+            if attempt < 2:
+                time.sleep(0.5)
+    if not text:
         return None
     m = {"gcCount": 0.0, "gcSum": 0.0, "hikariTimeout": 0.0, "cacheHit": 0.0, "cacheMiss": 0.0, "heapBytes": 0.0}
     for ln in text.splitlines():

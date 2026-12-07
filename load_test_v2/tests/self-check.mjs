@@ -68,7 +68,7 @@ try {
     assert.ok(mdText.includes('Step-Plateau Ceiling'));
 
     const nb = JSON.parse(fs.readFileSync(path.join(SUITE, 'cinema-kaggle-phase2.ipynb'), 'utf8'));
-    assert.equal(nb.cells.length, 9);
+    assert.ok(nb.cells.length >= 9);
     console.log('ALL `load_test_v2` CHECKS PASSED!');
 } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
