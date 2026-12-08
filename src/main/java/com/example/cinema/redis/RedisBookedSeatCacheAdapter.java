@@ -1,36 +1,77 @@
 package com.example.cinema.redis;
 
 import com.example.cinema.cache.BookedSeatCachePort;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 
 /**
- * Redis Set cache for booked seat IDs per showtime (`cinema:seats:booked:v1:{showtimeId}`).
- * Uses a sentinel member ("__EMPTY__") to distinguish an empty cached showtime from a cache miss,
- * Lua scripts for atomic population/updates, TTL jitter, per-showtime anti-stampede locking,
+ * Redis Set cache for booked seat IDs per showtime (`{prefix}:seats:booked:{showtimeId}`)
+ * paired with a monotonic version key (`{prefix}:seats:ver:{showtimeId}`) and a version-validated
+ * local Caffeine snapshot. Uses a sentinel member ("__EMPTY__") to distinguish an empty cached
+ * showtime from a cache miss, atomic Lua scripts, TTL jitter, anti-stampede locking,
  * and automatic fallback to PostgreSQL when Redis is unavailable.
  */
 public class RedisBookedSeatCacheAdapter implements BookedSeatCachePort {
 
     static final String EMPTY_SENTINEL = "__EMPTY__";
 
+    @SuppressWarnings("rawtypes")
+    private static final DefaultRedisScript<List> READ_SET_AND_VERSION_SCRIPT = new DefaultRedisScript<>(
+            """
+            if redis.call('exists', KEYS[1]) == 0 then
+                return {}
+            end
+            local ver
+            if redis.call('exists', KEYS[2]) == 0 then
+                redis.call('set', KEYS[2], ARGV[1])
+                ver = tonumber(ARGV[1])
+                local pttl = redis.call('pttl', KEYS[1])
+                if pttl > 0 then
+                    redis.call('pexpire', KEYS[2], pttl)
+                end
+            else
+                ver = redis.call('get', KEYS[2])
+            end
+            local members = redis.call('smembers', KEYS[1])
+            local out = { tostring(ver) }
+            for i = 1, #members do
+                out[#out + 1] = members[i]
+            end
+            return out
+            """,
+            List.class
+    );
+
     private static final DefaultRedisScript<Long> REPLACE_SET_WITH_TTL_SCRIPT = new DefaultRedisScript<>(
             """
             redis.call('del', KEYS[1])
-            for i = 2, #ARGV do
+            for i = 3, #ARGV do
                 redis.call('sadd', KEYS[1], ARGV[i])
             end
-            redis.call('pexpire', KEYS[1], tonumber(ARGV[1]))
-            return 1
+            local ttl = tonumber(ARGV[1])
+            redis.call('pexpire', KEYS[1], ttl)
+            local ver
+            if redis.call('exists', KEYS[2]) == 0 then
+                redis.call('set', KEYS[2], ARGV[2])
+                ver = tonumber(ARGV[2])
+            else
+                ver = redis.call('incr', KEYS[2])
+            end
+            redis.call('pexpire', KEYS[2], ttl)
+            return ver
             """,
             Long.class
     );
@@ -38,10 +79,45 @@ public class RedisBookedSeatCacheAdapter implements BookedSeatCachePort {
     private static final DefaultRedisScript<Long> SADD_IF_EXISTS_SCRIPT = new DefaultRedisScript<>(
             """
             if redis.call('exists', KEYS[1]) == 1 then
-                for i = 1, #ARGV do
+                for i = 2, #ARGV do
                     redis.call('sadd', KEYS[1], ARGV[i])
                 end
-                return 1
+                local ver
+                if redis.call('exists', KEYS[2]) == 0 then
+                    redis.call('set', KEYS[2], ARGV[1])
+                    ver = tonumber(ARGV[1])
+                else
+                    ver = redis.call('incr', KEYS[2])
+                end
+                local pttl = redis.call('pttl', KEYS[1])
+                if pttl > 0 then
+                    redis.call('pexpire', KEYS[2], pttl)
+                end
+                return ver
+            end
+            return 0
+            """,
+            Long.class
+    );
+
+    private static final DefaultRedisScript<Long> SREM_IF_EXISTS_SCRIPT = new DefaultRedisScript<>(
+            """
+            if redis.call('exists', KEYS[1]) == 1 then
+                for i = 2, #ARGV do
+                    redis.call('srem', KEYS[1], ARGV[i])
+                end
+                local ver
+                if redis.call('exists', KEYS[2]) == 0 then
+                    redis.call('set', KEYS[2], ARGV[1])
+                    ver = tonumber(ARGV[1])
+                else
+                    ver = redis.call('incr', KEYS[2])
+                end
+                local pttl = redis.call('pttl', KEYS[1])
+                if pttl > 0 then
+                    redis.call('pexpire', KEYS[2], pttl)
+                end
+                return ver
             end
             return 0
             """,
@@ -52,6 +128,8 @@ public class RedisBookedSeatCacheAdapter implements BookedSeatCachePort {
     private final L2CacheProperties properties;
     private final RedisCircuitBreaker circuitBreaker;
     private final ConcurrentHashMap<UUID, Object> showtimeLocks = new ConcurrentHashMap<>();
+    private final Cache<UUID, LocalBookedSnapshot> localSnapshots;
+    private final AtomicLong versionSeed = new AtomicLong(Math.max(1L, System.currentTimeMillis() * 1000L));
 
     public RedisBookedSeatCacheAdapter(
             StringRedisTemplate redisTemplate,
@@ -61,31 +139,86 @@ public class RedisBookedSeatCacheAdapter implements BookedSeatCachePort {
         this.redisTemplate = redisTemplate;
         this.properties = properties;
         this.circuitBreaker = circuitBreaker;
+        Duration snapshotTtl = properties.getBookedSeatsTtl();
+        if (snapshotTtl == null || snapshotTtl.isZero() || snapshotTtl.isNegative()) {
+            snapshotTtl = Duration.ofSeconds(60);
+        }
+        this.localSnapshots = Caffeine.newBuilder()
+                .maximumSize(500)
+                .expireAfterWrite(snapshotTtl)
+                .build();
     }
 
     @Override
     public Set<UUID> getOrLoad(UUID showtimeId, Supplier<Set<UUID>> dbLoader) {
-        if (showtimeId == null) {
-            return dbLoader.get();
+        return getOrLoadVersioned(showtimeId, dbLoader).bookedSeatIds();
+    }
+
+    @Override
+    public long currentVersion(UUID showtimeId) {
+        if (showtimeId == null || !circuitBreaker.isAvailable()) {
+            return -1L;
         }
-        Set<UUID> cached = readFromRedis(showtimeId);
+        try {
+            String raw = redisTemplate.opsForValue().get(versionKey(showtimeId));
+            circuitBreaker.recordSuccess();
+            if (raw == null || raw.isBlank()) {
+                return -1L;
+            }
+            long parsed = Long.parseLong(raw.trim());
+            return parsed > 0L ? parsed : -1L;
+        } catch (NumberFormatException ex) {
+            return -1L;
+        } catch (RuntimeException ex) {
+            circuitBreaker.recordFailure("GET booked_seats_ver", ex);
+            return -1L;
+        }
+    }
+
+    @Override
+    public VersionedBookedSeats getOrLoadVersioned(UUID showtimeId, Supplier<Set<UUID>> dbLoader) {
+        if (showtimeId == null) {
+            return new VersionedBookedSeats(dbLoader.get(), -1L);
+        }
+
+        long remoteVersion = currentVersion(showtimeId);
+        if (remoteVersion > 0L) {
+            LocalBookedSnapshot local = localSnapshots.getIfPresent(showtimeId);
+            if (local != null && local.version() == remoteVersion) {
+                return new VersionedBookedSeats(local.bookedSeatIds(), local.version());
+            }
+        }
+
+        LocalBookedSnapshot cached = readFromRedis(showtimeId);
         if (cached != null) {
-            return cached;
+            cacheLocalSnapshot(showtimeId, cached);
+            return new VersionedBookedSeats(cached.bookedSeatIds(), cached.version());
         }
         if (!circuitBreaker.isAvailable()) {
-            return dbLoader.get();
+            return new VersionedBookedSeats(dbLoader.get(), -1L);
         }
 
         Object lock = showtimeLocks.computeIfAbsent(showtimeId, ignored -> new Object());
         try {
             synchronized (lock) {
-                Set<UUID> rechecked = readFromRedis(showtimeId);
-                if (rechecked != null) {
-                    return rechecked;
+                long recheckVer = currentVersion(showtimeId);
+                if (recheckVer > 0L) {
+                    LocalBookedSnapshot local = localSnapshots.getIfPresent(showtimeId);
+                    if (local != null && local.version() == recheckVer) {
+                        return new VersionedBookedSeats(local.bookedSeatIds(), local.version());
+                    }
                 }
-                Set<UUID> fromDb = dbLoader.get();
-                writeToRedis(showtimeId, fromDb);
-                return fromDb;
+                LocalBookedSnapshot rechecked = readFromRedis(showtimeId);
+                if (rechecked != null) {
+                    cacheLocalSnapshot(showtimeId, rechecked);
+                    return new VersionedBookedSeats(rechecked.bookedSeatIds(), rechecked.version());
+                }
+                Set<UUID> fromDb = Collections.unmodifiableSet(new HashSet<>(dbLoader.get()));
+                long writtenVersion = writeToRedis(showtimeId, fromDb);
+                if (writtenVersion > 0L) {
+                    cacheLocalSnapshot(showtimeId, new LocalBookedSnapshot(writtenVersion, fromDb));
+                }
+                return new VersionedBookedSeats(fromDb, writtenVersion);
             }
         } finally {
             showtimeLocks.remove(showtimeId, lock);
@@ -98,14 +231,21 @@ public class RedisBookedSeatCacheAdapter implements BookedSeatCachePort {
             return;
         }
         try {
-            String[] args = new String[seatIds.size()];
-            int idx = 0;
+            Object[] args = new Object[seatIds.size() + 1];
+            args[0] = Long.toString(nextVersionSeed());
+            int idx = 1;
             for (UUID seatId : seatIds) {
                 args[idx++] = seatId.toString();
             }
-            redisTemplate.execute(SADD_IF_EXISTS_SCRIPT, List.of(bookedSeatsKey(showtimeId)), (Object[]) args);
+            Long newVersion = redisTemplate.execute(
+                    SADD_IF_EXISTS_SCRIPT,
+                    List.of(bookedSeatsKey(showtimeId), versionKey(showtimeId)),
+                    args
+            );
             circuitBreaker.recordSuccess();
+            applyLocalMutation(showtimeId, newVersion, seatIds, true);
         } catch (RuntimeException ex) {
+            localSnapshots.invalidate(showtimeId);
             circuitBreaker.recordFailure("SADD booked_seats", ex);
         }
     }
@@ -116,21 +256,36 @@ public class RedisBookedSeatCacheAdapter implements BookedSeatCachePort {
             return;
         }
         try {
-            Object[] members = seatIds.stream().map(UUID::toString).toArray();
-            redisTemplate.opsForSet().remove(bookedSeatsKey(showtimeId), members);
+            Object[] args = new Object[seatIds.size() + 1];
+            args[0] = Long.toString(nextVersionSeed());
+            int idx = 1;
+            for (UUID seatId : seatIds) {
+                args[idx++] = seatId.toString();
+            }
+            Long newVersion = redisTemplate.execute(
+                    SREM_IF_EXISTS_SCRIPT,
+                    List.of(bookedSeatsKey(showtimeId), versionKey(showtimeId)),
+                    args
+            );
             circuitBreaker.recordSuccess();
+            applyLocalMutation(showtimeId, newVersion, seatIds, false);
         } catch (RuntimeException ex) {
+            localSnapshots.invalidate(showtimeId);
             circuitBreaker.recordFailure("SREM booked_seats", ex);
         }
     }
 
     @Override
     public void evictShowtime(UUID showtimeId) {
-        if (showtimeId == null || !circuitBreaker.isAvailable()) {
+        if (showtimeId == null) {
+            return;
+        }
+        localSnapshots.invalidate(showtimeId);
+        if (!circuitBreaker.isAvailable()) {
             return;
         }
         try {
-            redisTemplate.delete(bookedSeatsKey(showtimeId));
+            redisTemplate.delete(List.of(bookedSeatsKey(showtimeId), versionKey(showtimeId)));
             circuitBreaker.recordSuccess();
         } catch (RuntimeException ex) {
             circuitBreaker.recordFailure("DEL booked_seats", ex);
@@ -141,51 +296,110 @@ public class RedisBookedSeatCacheAdapter implements BookedSeatCachePort {
         return properties.getKeyPrefix() + ":seats:booked:" + showtimeId;
     }
 
-    private Set<UUID> readFromRedis(UUID showtimeId) {
+    String versionKey(UUID showtimeId) {
+        return properties.getKeyPrefix() + ":seats:ver:" + showtimeId;
+    }
+
+    private void applyLocalMutation(UUID showtimeId, Long newVersion, Collection<UUID> seatIds, boolean add) {
+        if (newVersion == null || newVersion <= 0L) {
+            localSnapshots.invalidate(showtimeId);
+            return;
+        }
+        final long updatedVersion = newVersion;
+        localSnapshots.asMap().compute(showtimeId, (ignored, existing) -> {
+            if (existing == null) {
+                return null;
+            }
+            if (updatedVersion <= existing.version()) {
+                return existing;
+            }
+            if (existing.version() != updatedVersion - 1L) {
+                return null;
+            }
+            Set<UUID> next = new HashSet<>(existing.bookedSeatIds());
+            if (add) {
+                next.addAll(seatIds);
+            } else {
+                next.removeAll(seatIds);
+            }
+            return new LocalBookedSnapshot(updatedVersion, Collections.unmodifiableSet(next));
+        });
+    }
+
+    private void cacheLocalSnapshot(UUID showtimeId, LocalBookedSnapshot snapshot) {
+        if (snapshot.version() <= 0L) {
+            return;
+        }
+        localSnapshots.asMap().compute(showtimeId, (ignored, existing) -> {
+            if (existing != null && existing.version() >= snapshot.version()) {
+                return existing;
+            }
+            return snapshot;
+        });
+    }
+
+    private long nextVersionSeed() {
+        return versionSeed.updateAndGet(prev -> Math.max(System.currentTimeMillis() * 1000L, prev + 1L));
+    }
+
+    private LocalBookedSnapshot readFromRedis(UUID showtimeId) {
         if (!circuitBreaker.isAvailable()) {
             return null;
         }
         try {
-            Set<String> rawMembers = redisTemplate.opsForSet().members(bookedSeatsKey(showtimeId));
+            @SuppressWarnings("unchecked")
+            List<Object> rawReply = redisTemplate.execute(
+                    READ_SET_AND_VERSION_SCRIPT,
+                    List.of(bookedSeatsKey(showtimeId), versionKey(showtimeId)),
+                    Long.toString(nextVersionSeed())
+            );
             circuitBreaker.recordSuccess();
-            if (rawMembers == null || rawMembers.isEmpty()) {
+            if (rawReply == null || rawReply.isEmpty()) {
                 return null;
             }
-            Set<UUID> result = HashSet.newHashSet(Math.max(0, rawMembers.size() - 1));
-            for (String member : rawMembers) {
+            long version = Long.parseLong(String.valueOf(rawReply.get(0)).trim());
+            Set<UUID> result = HashSet.newHashSet(Math.max(0, rawReply.size() - 2));
+            for (int i = 1; i < rawReply.size(); i++) {
+                String member = String.valueOf(rawReply.get(i));
                 if (!EMPTY_SENTINEL.equals(member)) {
                     result.add(UUID.fromString(member));
                 }
             }
-            return result;
+            return new LocalBookedSnapshot(version, Collections.unmodifiableSet(result));
         } catch (RuntimeException ex) {
             circuitBreaker.recordFailure("SMEMBERS booked_seats", ex);
             return null;
         }
     }
 
-    private void writeToRedis(UUID showtimeId, Set<UUID> bookedSeatIds) {
+    private long writeToRedis(UUID showtimeId, Set<UUID> bookedSeatIds) {
         if (!circuitBreaker.isAvailable()) {
-            return;
+            return -1L;
         }
         try {
             Duration ttlWithJitter = TwoLevelCache.applyJitter(
                     properties.getBookedSeatsTtl(),
                     properties.getTtlJitterRatio());
-            List<String> args = new ArrayList<>(bookedSeatIds.size() + 2);
+            List<String> args = new ArrayList<>(bookedSeatIds.size() + 3);
             args.add(Long.toString(ttlWithJitter.toMillis()));
+            args.add(Long.toString(nextVersionSeed()));
             args.add(EMPTY_SENTINEL);
             for (UUID seatId : bookedSeatIds) {
                 args.add(seatId.toString());
             }
-            redisTemplate.execute(
+            Long version = redisTemplate.execute(
                     REPLACE_SET_WITH_TTL_SCRIPT,
-                    List.of(bookedSeatsKey(showtimeId)),
+                    List.of(bookedSeatsKey(showtimeId), versionKey(showtimeId)),
                     args.toArray()
             );
             circuitBreaker.recordSuccess();
+            return version != null && version > 0L ? version : -1L;
         } catch (RuntimeException ex) {
             circuitBreaker.recordFailure("SET booked_seats", ex);
+            return -1L;
         }
+    }
+
+    private record LocalBookedSnapshot(long version, Set<UUID> bookedSeatIds) {
     }
 }
