@@ -96,6 +96,34 @@ public class AuditoriumService {
             sync = true
     )
     public AuditoriumPage findActivePage(int page, int size) {
+        return loadActivePage(page, size, true);
+    }
+
+    /**
+     * Returns a lightweight paginated summary with per-auditorium seat counts only.
+     */
+    @Transactional(readOnly = true)
+    @Cacheable(
+            cacheNames = CacheNames.AUDITORIUM_ACTIVE_PAGE,
+            key = "'summary:' + #page + ':' + #size",
+            sync = true
+    )
+    public AuditoriumPage findActiveSummaryPage(int page, int size) {
+        return loadActivePage(page, size, false);
+    }
+
+    /**
+     * Returns an active auditorium together with its full ordered seat layout.
+     */
+    @Transactional(readOnly = true)
+    public AuditoriumWithSeats findActiveDetail(UUID auditoriumId) {
+        Auditorium auditorium = auditoriumRepository.findById(auditoriumId)
+                .filter(Auditorium::isActive)
+                .orElseThrow(() -> new AuditoriumNotFoundException(auditoriumId));
+        return new AuditoriumWithSeats(auditorium, seatRepository.findByAuditoriumId(auditoriumId));
+    }
+
+    private AuditoriumPage loadActivePage(int page, int size, boolean includeSeats) {
         if (page < 0) {
             throw new IllegalArgumentException("page must be greater than or equal to 0");
         }
@@ -111,13 +139,26 @@ public class AuditoriumService {
         for (int i = 0; i < auditoriums.size(); i++) {
             auditoriumIds.add(auditoriums.get(i).id());
         }
-        Map<UUID, List<Seat>> seatsByAuditorium = seatRepository.findByAuditoriumIds(auditoriumIds);
+        Map<UUID, List<Seat>> seatsByAuditorium = includeSeats
+                ? seatRepository.findByAuditoriumIds(auditoriumIds)
+                : Map.of();
+        Map<UUID, Integer> seatCounts = includeSeats
+                ? Map.of()
+                : seatRepository.countByAuditoriumIds(auditoriumIds);
+
         List<AuditoriumWithSeats> items = new ArrayList<>(auditoriums.size());
         for (int i = 0; i < auditoriums.size(); i++) {
             Auditorium auditorium = auditoriums.get(i);
-            items.add(new AuditoriumWithSeats(
-                    auditorium,
-                    seatsByAuditorium.getOrDefault(auditorium.id(), List.of())));
+            if (includeSeats) {
+                items.add(new AuditoriumWithSeats(
+                        auditorium,
+                        seatsByAuditorium.getOrDefault(auditorium.id(), List.of())));
+            } else {
+                items.add(new AuditoriumWithSeats(
+                        auditorium,
+                        seatCounts.getOrDefault(auditorium.id(), 0),
+                        List.of()));
+            }
         }
         return new AuditoriumPage(items, page, size, slice.totalElements(), slice.totalPages());
     }
