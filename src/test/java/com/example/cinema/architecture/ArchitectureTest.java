@@ -86,6 +86,11 @@ class ArchitectureTest {
             }).allowEmptyShould(true);
 
     @ArchTest
+    static final ArchRule shared_does_not_depend_on_module_data = noClasses()
+            .that().resideInAPackage("..shared..")
+            .should().dependOnClassesThat().resideInAPackage("..modules..data..").allowEmptyShould(true);
+
+    @ArchTest
     static final ArchRule modules_do_not_form_cycles = slices()
             .matching(MODULE_ROOT + "(*)..")
             .should().beFreeOfCycles().allowEmptyShould(true);

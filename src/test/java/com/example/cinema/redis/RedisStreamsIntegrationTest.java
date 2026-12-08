@@ -187,7 +187,7 @@ class RedisStreamsIntegrationTest {
                 .andExpect(status().isCreated())
                 .andReturn();
         UUID bookingId = UUID.fromString(objectMapper.readTree(createRes.getResponse().getContentAsString())
-                .path("bookingId").asText());
+                .path("data").path("bookingId").asText());
 
         // Consumer processes BOOKING_CREATED asynchronously (+20 points for 2 seats)
         awaitCondition(() -> backgroundProcessor.getLoyaltyPointsForBooking(bookingId) == 20L, 5000L);

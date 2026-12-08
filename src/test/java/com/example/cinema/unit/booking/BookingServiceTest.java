@@ -3,11 +3,15 @@ package com.example.cinema.unit.booking;
 import com.example.cinema.modules.booking.business.Booking;
 import com.example.cinema.modules.booking.business.BookingCannotBeCancelledException;
 import com.example.cinema.modules.booking.business.BookingNotFoundException;
+import com.example.cinema.modules.booking.business.BookingPage;
 import com.example.cinema.modules.booking.business.BookingService;
 import com.example.cinema.modules.booking.business.BookingStatus;
+import com.example.cinema.modules.booking.business.IdempotencyConflictException;
 import com.example.cinema.modules.booking.business.PaymentStatus;
 import com.example.cinema.modules.booking.business.SeatAlreadyBookedException;
 import com.example.cinema.modules.booking.business.bookingSeat;
+import com.example.cinema.modules.booking.business.event.BookingCancelledEvent;
+import com.example.cinema.modules.booking.business.event.BookingCreatedEvent;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.SeatKind;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.SeatSnapshot;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeMetadata;
@@ -39,6 +43,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -497,5 +502,322 @@ class BookingServiceTest {
         assertThrows(IllegalArgumentException.class,
                 () -> leanService.createBooking(userId, showtimeId, List.of(UUID.randomUUID())));
         assertEquals(List.of(), txCalls);
+    }
+
+    @Test
+    void getBookingSummariesByUserIdReturnsPaginatedSummariesOrderedNewestFirst() {
+        UUID otherUserId = UUID.randomUUID();
+        Booking oldest = new Booking(
+                UUID.fromString("00000000-0000-0000-0000-000000000101"),
+                userId,
+                showtimeId,
+                List.of(new bookingSeat(standardSeatId, new BigDecimal("100000.00"))),
+                new BigDecimal("100000.00"),
+                NOW.minusSeconds(300),
+                PaymentStatus.PENDING
+        );
+        Booking middle = new Booking(
+                UUID.fromString("00000000-0000-0000-0000-000000000102"),
+                userId,
+                showtimeId,
+                List.of(new bookingSeat(vipSeatId, new BigDecimal("120000.00"))),
+                new BigDecimal("120000.00"),
+                NOW.minusSeconds(200),
+                PaymentStatus.PAID
+        );
+        Booking newest = new Booking(
+                UUID.fromString("00000000-0000-0000-0000-000000000103"),
+                userId,
+                showtimeId,
+                List.of(new bookingSeat(UUID.randomUUID(), new BigDecimal("100000.00"))),
+                new BigDecimal("100000.00"),
+                NOW.minusSeconds(100),
+                PaymentStatus.PENDING
+        );
+        Booking otherUserBooking = new Booking(
+                UUID.fromString("00000000-0000-0000-0000-000000000104"),
+                otherUserId,
+                showtimeId,
+                List.of(new bookingSeat(UUID.randomUUID(), new BigDecimal("100000.00"))),
+                new BigDecimal("100000.00"),
+                NOW,
+                PaymentStatus.PENDING
+        );
+        bookingRepository.save(oldest);
+        bookingRepository.save(middle);
+        bookingRepository.save(newest);
+        bookingRepository.save(otherUserBooking);
+
+        BookingPage page1 = bookingService.getBookingSummariesByUserId(userId, 1, 2);
+        assertEquals(2, page1.items().size());
+        assertEquals(newest.getBookingId(), page1.items().get(0).bookingId());
+        assertEquals(middle.getBookingId(), page1.items().get(1).bookingId());
+        assertEquals(1, page1.page());
+        assertEquals(2, page1.pageSize());
+        assertEquals(3, page1.totalItems());
+        assertEquals(2, page1.totalPages());
+
+        BookingPage page2 = bookingService.getBookingSummariesByUserId(userId, 2, 2);
+        assertEquals(1, page2.items().size());
+        assertEquals(oldest.getBookingId(), page2.items().get(0).bookingId());
+    }
+
+    @Test
+    void getBookingSummariesByUserIdRejectsInvalidPaginationOrNullUser() {
+        assertThrows(IllegalArgumentException.class,
+                () -> bookingService.getBookingSummariesByUserId(null, 1, 20));
+        assertThrows(IllegalArgumentException.class,
+                () -> bookingService.getBookingSummariesByUserId(userId, 0, 20));
+        assertThrows(IllegalArgumentException.class,
+                () -> bookingService.getBookingSummariesByUserId(userId, 1, 0));
+        assertThrows(IllegalArgumentException.class,
+                () -> bookingService.getBookingSummariesByUserId(userId, 1, BookingService.MAX_PAGE_SIZE + 1));
+    }
+
+    @Test
+    void adminCanViewAndCancelAnyUsersBookingWhileNonOwnerCannot() {
+        Booking booking = bookingService.createBooking(userId, showtimeId, List.of(standardSeatId));
+        UUID otherCustomerId = UUID.randomUUID();
+        UUID adminId = UUID.randomUUID();
+
+        assertThrows(BookingNotFoundException.class,
+                () -> bookingService.getBooking(otherCustomerId, booking.getBookingId(), false));
+        assertThrows(BookingNotFoundException.class,
+                () -> bookingService.cancelBooking(otherCustomerId, booking.getBookingId(), false));
+
+        Booking fetchedByAdmin = bookingService.getBooking(adminId, booking.getBookingId(), true);
+        assertEquals(booking.getBookingId(), fetchedByAdmin.getBookingId());
+
+        bookingService.cancelBooking(adminId, booking.getBookingId(), true);
+        Booking cancelled = bookingService.getBooking(adminId, booking.getBookingId(), true);
+        assertEquals(BookingStatus.CANCELLED, cancelled.getStatus());
+        assertEquals(List.of(), bookingRepository.findBookedSeatIds(showtimeId));
+    }
+
+    @Test
+    void getAdminBookingSummariesFiltersByStatusUserAndShowtimeWithPagination() {
+        UUID otherUserId = UUID.randomUUID();
+        UUID otherShowtimeId = UUID.randomUUID();
+
+        Booking confirmedUser1 = new Booking(
+                UUID.fromString("00000000-0000-0000-0000-000000000201"),
+                userId,
+                showtimeId,
+                List.of(new bookingSeat(standardSeatId, new BigDecimal("100000.00"))),
+                new BigDecimal("100000.00"),
+                NOW.minusSeconds(300),
+                PaymentStatus.PENDING
+        );
+        Booking cancelledUser1 = new Booking(
+                UUID.fromString("00000000-0000-0000-0000-000000000202"),
+                userId,
+                otherShowtimeId,
+                List.of(new bookingSeat(vipSeatId, new BigDecimal("120000.00"))),
+                new BigDecimal("120000.00"),
+                NOW.minusSeconds(200),
+                PaymentStatus.PAID
+        ).cancel(NOW.minusSeconds(150));
+        Booking confirmedUser2 = new Booking(
+                UUID.fromString("00000000-0000-0000-0000-000000000203"),
+                otherUserId,
+                showtimeId,
+                List.of(new bookingSeat(UUID.randomUUID(), new BigDecimal("100000.00"))),
+                new BigDecimal("100000.00"),
+                NOW.minusSeconds(100),
+                PaymentStatus.PENDING
+        );
+        bookingRepository.save(confirmedUser1);
+        bookingRepository.save(cancelledUser1);
+        bookingRepository.save(confirmedUser2);
+
+        BookingPage all = bookingService.getAdminBookingSummaries(null, null, null, 1, 2);
+        assertEquals(3, all.totalItems());
+        assertEquals(2, all.totalPages());
+        assertEquals(2, all.items().size());
+        assertEquals(confirmedUser2.getBookingId(), all.items().get(0).bookingId());
+
+        BookingPage onlyCancelled = bookingService.getAdminBookingSummaries(BookingStatus.CANCELLED, null, null, 1, 20);
+        assertEquals(1, onlyCancelled.totalItems());
+        assertEquals(cancelledUser1.getBookingId(), onlyCancelled.items().get(0).bookingId());
+
+        BookingPage byShowtimeAndStatus = bookingService.getAdminBookingSummaries(
+                BookingStatus.CONFIRMED, null, showtimeId, 1, 20);
+        assertEquals(2, byShowtimeAndStatus.totalItems());
+
+        BookingPage byAllFilters = bookingService.getAdminBookingSummaries(
+                BookingStatus.CONFIRMED, userId, showtimeId, 1, 20);
+        assertEquals(1, byAllFilters.totalItems());
+        assertEquals(confirmedUser1.getBookingId(), byAllFilters.items().get(0).bookingId());
+
+        assertThrows(IllegalArgumentException.class,
+                () -> bookingService.getAdminBookingSummaries(null, null, null, 0, 20));
+        assertThrows(IllegalArgumentException.class,
+                () -> bookingService.getAdminBookingSummaries(null, null, null, 1, 101));
+    }
+
+    @Test
+    void publishesBookingCreatedAndCancelledEventsOnlyOnSuccess() {
+        List<Object> publishedEvents = new ArrayList<>();
+        BookingService eventService = new BookingService(
+                bookingRepository,
+                theaterApi,
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                TransactionOperations.withoutTransaction(),
+                publishedEvents::add
+        );
+
+        Booking booking = eventService.createBooking(userId, showtimeId, List.of(vipSeatId, standardSeatId));
+        assertEquals(1, publishedEvents.size());
+        BookingCreatedEvent createdEvent = (BookingCreatedEvent) publishedEvents.get(0);
+        assertEquals(booking.getBookingId(), createdEvent.bookingId());
+        assertEquals(showtimeId, createdEvent.showtimeId());
+        assertEquals(userId, createdEvent.userId());
+        assertEquals(List.of(standardSeatId, vipSeatId), createdEvent.seatIds());
+        assertEquals(NOW, createdEvent.occurredAt());
+
+        assertThrows(SeatAlreadyBookedException.class,
+                () -> eventService.createBooking(UUID.randomUUID(), showtimeId, List.of(standardSeatId)));
+        assertEquals(1, publishedEvents.size());
+
+        eventService.cancelBooking(userId, booking.getBookingId());
+        assertEquals(2, publishedEvents.size());
+        BookingCancelledEvent cancelledEvent = (BookingCancelledEvent) publishedEvents.get(1);
+        assertEquals(booking.getBookingId(), cancelledEvent.bookingId());
+        assertEquals(showtimeId, cancelledEvent.showtimeId());
+        assertEquals(userId, cancelledEvent.userId());
+        assertEquals(List.of(standardSeatId, vipSeatId), cancelledEvent.releasedSeatIds());
+        assertEquals(NOW, cancelledEvent.occurredAt());
+
+        assertThrows(BookingCannotBeCancelledException.class,
+                () -> eventService.cancelBooking(userId, booking.getBookingId()));
+        assertEquals(2, publishedEvents.size());
+    }
+
+    @Test
+    void createBookingReplaysExistingBookingForSameIdempotencyKeyAndPayloadWithoutRelocking() {
+        FakeBookingIdempotencyRepository idempotencyRepo = new FakeBookingIdempotencyRepository();
+        List<Object> publishedEvents = new ArrayList<>();
+        BookingService idempotentService = new BookingService(
+                bookingRepository,
+                theaterApi,
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                TransactionOperations.withoutTransaction(),
+                publishedEvents::add,
+                idempotencyRepo,
+                true
+        );
+
+        Booking first = idempotentService.createBooking(
+                userId, showtimeId, List.of(standardSeatId, vipSeatId), "idem-key-1"
+        );
+        int locksAfterFirst = theaterApi.getLockMetadataCallCount();
+
+        // Retry with reversed seat order — canonical SHA-256 hash matches because seatIds are sorted
+        Booking replay = idempotentService.createBooking(
+                userId, showtimeId, List.of(vipSeatId, standardSeatId), "  idem-key-1  "
+        );
+
+        assertEquals(first.getBookingId(), replay.getBookingId());
+        assertEquals(1, bookingRepository.getBookingCount());
+        assertEquals(locksAfterFirst, theaterApi.getLockMetadataCallCount());
+        assertEquals(1, publishedEvents.size());
+    }
+
+    @Test
+    void createBookingRejectsSameIdempotencyKeyWithDifferentPayload() {
+        FakeBookingIdempotencyRepository idempotencyRepo = new FakeBookingIdempotencyRepository();
+        BookingService idempotentService = new BookingService(
+                bookingRepository,
+                theaterApi,
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                TransactionOperations.withoutTransaction(),
+                event -> {},
+                idempotencyRepo,
+                true
+        );
+
+        idempotentService.createBooking(userId, showtimeId, List.of(standardSeatId), "idem-key-2");
+
+        assertThrows(IdempotencyConflictException.class, () -> idempotentService.createBooking(
+                userId, showtimeId, List.of(vipSeatId), "idem-key-2"
+        ));
+        assertEquals(1, bookingRepository.getBookingCount());
+    }
+
+    @Test
+    void createBookingIsolatesIdempotencyKeyPerUserAndAllowsReuseAfterTtlExpiration() {
+        FakeBookingIdempotencyRepository idempotencyRepo = new FakeBookingIdempotencyRepository();
+        BookingService serviceAtNow = new BookingService(
+                bookingRepository,
+                theaterApi,
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                TransactionOperations.withoutTransaction(),
+                event -> {},
+                idempotencyRepo,
+                true
+        );
+
+        UUID otherUserId = UUID.randomUUID();
+        Booking user1First = serviceAtNow.createBooking(userId, showtimeId, List.of(standardSeatId), "shared-key");
+        Booking user2First = serviceAtNow.createBooking(otherUserId, showtimeId, List.of(vipSeatId), "shared-key");
+        assertNotEquals(user1First.getBookingId(), user2First.getBookingId());
+
+        // Advance clock 24h so key expires (with a showtime further in the future)
+        UUID laterShowtimeId = UUID.randomUUID();
+        theaterApi.setShowtimeSnapshot(new ShowtimeSnapshot(
+                laterShowtimeId,
+                auditoriumId,
+                NOW.plusSeconds(100_000),
+                new BigDecimal("100000.00"),
+                ShowtimeState.SCHEDULED,
+                List.of(new SeatSnapshot(standardSeatId, auditoriumId, "A", 1, SeatKind.STANDARD))
+        ));
+        BookingService serviceAfter24h = new BookingService(
+                bookingRepository,
+                theaterApi,
+                Clock.fixed(NOW.plusSeconds(86_400), ZoneOffset.UTC),
+                TransactionOperations.withoutTransaction(),
+                event -> {},
+                idempotencyRepo,
+                true
+        );
+
+        Booking renewed = serviceAfter24h.createBooking(userId, laterShowtimeId, List.of(standardSeatId), "shared-key");
+        assertNotEquals(user1First.getBookingId(), renewed.getBookingId());
+        assertEquals(3, bookingRepository.getBookingCount());
+    }
+
+    @Test
+    void createBookingSkipsIdempotencyWhenHeaderAbsentOrFeatureDisabledAndRejectsTooLongKey() {
+        FakeBookingIdempotencyRepository idempotencyRepo = new FakeBookingIdempotencyRepository();
+        BookingService enabledService = new BookingService(
+                bookingRepository,
+                theaterApi,
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                TransactionOperations.withoutTransaction(),
+                event -> {},
+                idempotencyRepo,
+                true
+        );
+
+        enabledService.createBooking(userId, showtimeId, List.of(standardSeatId), "   ");
+        assertEquals(0, idempotencyRepo.getInteractionCount());
+
+        assertThrows(IllegalArgumentException.class, () -> enabledService.createBooking(
+                userId, showtimeId, List.of(vipSeatId), "k".repeat(BookingService.MAX_IDEMPOTENCY_KEY_LENGTH + 1)
+        ));
+        assertEquals(0, idempotencyRepo.getInteractionCount());
+
+        BookingService disabledService = new BookingService(
+                bookingRepository,
+                theaterApi,
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                TransactionOperations.withoutTransaction(),
+                event -> {},
+                idempotencyRepo,
+                false
+        );
+        disabledService.createBooking(userId, showtimeId, List.of(vipSeatId), "ignored-when-disabled");
+        assertEquals(0, idempotencyRepo.getInteractionCount());
     }
 }

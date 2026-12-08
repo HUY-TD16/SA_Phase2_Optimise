@@ -3,6 +3,7 @@ package com.example.cinema.integration;
 import com.example.cinema.modules.booking.business.Booking;
 import com.example.cinema.modules.booking.business.BookingService;
 import com.example.cinema.modules.booking.business.BookingStatus;
+import com.example.cinema.modules.booking.business.IdempotencyConflictException;
 import com.example.cinema.modules.booking.business.SeatAlreadyBookedException;
 import com.example.cinema.modules.booking.business.bookingSeat;
 import com.example.cinema.modules.theater.business.Auditorium;
@@ -20,7 +21,9 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
@@ -214,6 +217,64 @@ class BookingConcurrencyIntegrationTest {
                 .filter(seat -> seat.booked())
                 .map(seat -> seat.seat().seatId()))
                 .containsExactly(seat2);
+    }
+
+    @Test
+    void concurrentIdempotencyStormCreatesSingleBookingAndRejectsPayloadMismatch() throws Exception {
+        int stormSize = 12;
+        UUID userId = createUsers(1).get(0);
+        UUID seat1 = seats.get(0).id();
+        UUID seat2 = seats.get(1).id();
+        String idempotencyKey = "idem-storm-" + UUID.randomUUID();
+        var startGate = new CyclicBarrier(stormSize);
+
+        Set<UUID> returnedIds = new HashSet<>();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<Booking>> futures = new ArrayList<>();
+            for (int i = 0; i < stormSize; i++) {
+                futures.add(executor.submit(() -> {
+                    awaitBarrier(startGate);
+                    return bookings.createBooking(userId, showtime.id(), List.of(seat1), idempotencyKey);
+                }));
+            }
+            for (Future<Booking> future : futures) {
+                returnedIds.add(future.get(20, TimeUnit.SECONDS).getBookingId());
+            }
+        }
+
+        assertThat(returnedIds).hasSize(1);
+        UUID bookingId = returnedIds.iterator().next();
+
+        Booking retry = bookings.createBooking(userId, showtime.id(), List.of(seat1), idempotencyKey);
+        assertThat(retry.getBookingId()).isEqualTo(bookingId);
+
+        Integer bookingRows = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM bookings WHERE showtime_id = ? AND user_id = ?",
+                Integer.class,
+                showtime.id(),
+                userId
+        );
+        assertThat(bookingRows).isEqualTo(1);
+
+        UUID recordedBookingId = jdbc.queryForObject(
+                "SELECT booking_id FROM booking_idempotency_keys WHERE user_id = ? AND idempotency_key = ?",
+                UUID.class,
+                userId,
+                idempotencyKey
+        );
+        assertThat(recordedBookingId).isEqualTo(bookingId);
+
+        assertThatThrownBy(() -> bookings.createBooking(userId, showtime.id(), List.of(seat2), idempotencyKey))
+                .isInstanceOf(IdempotencyConflictException.class);
+
+        // Expire the key in PostgreSQL and verify atomic ON CONFLICT DO UPDATE renewal
+        jdbc.update(
+                "UPDATE booking_idempotency_keys SET expires_at = now() - interval '1 second' WHERE user_id = ? AND idempotency_key = ?",
+                userId,
+                idempotencyKey
+        );
+        Booking renewed = bookings.createBooking(userId, showtime.id(), List.of(seat2), idempotencyKey);
+        assertThat(renewed.getBookingId()).isNotEqualTo(bookingId);
     }
 
     private List<UUID> createUsers(int count) {

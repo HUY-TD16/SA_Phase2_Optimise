@@ -2,17 +2,17 @@ package com.example.cinema.modules.booking.business;
 
 import com.example.cinema.cache.BookedSeatCachePort;
 import com.example.cinema.cache.SeatHoldPort;
+import com.example.cinema.modules.booking.business.event.BookingCancelledEvent;
+import com.example.cinema.modules.booking.business.event.BookingCreatedEvent;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi;
 import com.example.cinema.modules.theater.business.ShowtimeNotFoundException;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.SeatKind;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.SeatSnapshot;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeMetadata;
-import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeSnapshot;
 import com.example.cinema.modules.theater.business.ShowtimeModuleApi.ShowtimeState;
-import com.example.cinema.shared.events.BookingCancelledEvent;
-import com.example.cinema.shared.events.BookingCreatedEvent;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
@@ -21,22 +21,35 @@ import org.springframework.transaction.support.TransactionOperations;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Service
 @ConditionalOnProperty(name = "cinema.booking.enabled", havingValue = "true", matchIfMissing = true)
 public class BookingService {
 
+    public static final int DEFAULT_PAGE_SIZE = 20;
+    public static final int MAX_PAGE_SIZE = 100;
+    public static final int MAX_IDEMPOTENCY_KEY_LENGTH = 128;
+
     private static final BigDecimal VIP_MULTIPLIER = new BigDecimal("1.20");
     private static final Duration CANCELLATION_CUTOFF = Duration.ofMinutes(30);
+    private static final Duration IDEMPOTENCY_TTL = Duration.ofHours(24);
+    private static final int CREATED_STATUS = 201;
+
+    private static final ApplicationEventPublisher NO_OP_EVENT_PUBLISHER = event -> {};
 
     private final BookingRepository bookingRepository;
     private final ShowtimeModuleApi showtimeModuleApi;
@@ -45,6 +58,8 @@ public class BookingService {
     private final BookedSeatCachePort bookedSeatCache;
     private final SeatHoldPort seatHoldPort;
     private final ApplicationEventPublisher eventPublisher;
+    private final BookingIdempotencyRepository idempotencyRepository;
+    private final boolean idempotencyEnabled;
 
     @Autowired
     public BookingService(
@@ -53,7 +68,9 @@ public class BookingService {
             ObjectProvider<TransactionOperations> transactionOperationsProvider,
             ObjectProvider<BookedSeatCachePort> bookedSeatCacheProvider,
             ObjectProvider<SeatHoldPort> seatHoldPortProvider,
-            ObjectProvider<ApplicationEventPublisher> eventPublisherProvider
+            ObjectProvider<ApplicationEventPublisher> eventPublisherProvider,
+            ObjectProvider<BookingIdempotencyRepository> idempotencyRepositoryProvider,
+            @Value("${cinema.booking.idempotency.enabled:true}") boolean idempotencyEnabled
     ) {
         this(
                 bookingRepository,
@@ -62,7 +79,9 @@ public class BookingService {
                 transactionOperationsProvider.getIfAvailable(TransactionOperations::withoutTransaction),
                 bookedSeatCacheProvider.getIfAvailable(() -> BookedSeatCachePort.NO_OP),
                 seatHoldPortProvider.getIfAvailable(() -> SeatHoldPort.NO_OP),
-                eventPublisherProvider.getIfAvailable()
+                eventPublisherProvider.getIfAvailable(() -> NO_OP_EVENT_PUBLISHER),
+                idempotencyRepositoryProvider.getIfAvailable(),
+                idempotencyEnabled
         );
     }
 
@@ -71,8 +90,17 @@ public class BookingService {
             ShowtimeModuleApi showtimeModuleApi,
             Clock clock
     ) {
-        this(bookingRepository, showtimeModuleApi, clock,
-                TransactionOperations.withoutTransaction(), BookedSeatCachePort.NO_OP, SeatHoldPort.NO_OP, null);
+        this(
+                bookingRepository,
+                showtimeModuleApi,
+                clock,
+                TransactionOperations.withoutTransaction(),
+                BookedSeatCachePort.NO_OP,
+                SeatHoldPort.NO_OP,
+                NO_OP_EVENT_PUBLISHER,
+                null,
+                true
+        );
     }
 
     public BookingService(
@@ -81,8 +109,37 @@ public class BookingService {
             Clock clock,
             TransactionOperations transactionOperations
     ) {
-        this(bookingRepository, showtimeModuleApi, clock, transactionOperations,
-                BookedSeatCachePort.NO_OP, SeatHoldPort.NO_OP, null);
+        this(
+                bookingRepository,
+                showtimeModuleApi,
+                clock,
+                transactionOperations,
+                BookedSeatCachePort.NO_OP,
+                SeatHoldPort.NO_OP,
+                NO_OP_EVENT_PUBLISHER,
+                null,
+                true
+        );
+    }
+
+    public BookingService(
+            BookingRepository bookingRepository,
+            ShowtimeModuleApi showtimeModuleApi,
+            Clock clock,
+            TransactionOperations transactionOperations,
+            ApplicationEventPublisher eventPublisher
+    ) {
+        this(
+                bookingRepository,
+                showtimeModuleApi,
+                clock,
+                transactionOperations,
+                BookedSeatCachePort.NO_OP,
+                SeatHoldPort.NO_OP,
+                eventPublisher,
+                null,
+                true
+        );
     }
 
     public BookingService(
@@ -92,8 +149,39 @@ public class BookingService {
             TransactionOperations transactionOperations,
             BookedSeatCachePort bookedSeatCache
     ) {
-        this(bookingRepository, showtimeModuleApi, clock, transactionOperations,
-                bookedSeatCache, SeatHoldPort.NO_OP, null);
+        this(
+                bookingRepository,
+                showtimeModuleApi,
+                clock,
+                transactionOperations,
+                bookedSeatCache,
+                SeatHoldPort.NO_OP,
+                NO_OP_EVENT_PUBLISHER,
+                null,
+                true
+        );
+    }
+
+    public BookingService(
+            BookingRepository bookingRepository,
+            ShowtimeModuleApi showtimeModuleApi,
+            Clock clock,
+            TransactionOperations transactionOperations,
+            ApplicationEventPublisher eventPublisher,
+            BookingIdempotencyRepository idempotencyRepository,
+            boolean idempotencyEnabled
+    ) {
+        this(
+                bookingRepository,
+                showtimeModuleApi,
+                clock,
+                transactionOperations,
+                BookedSeatCachePort.NO_OP,
+                SeatHoldPort.NO_OP,
+                eventPublisher,
+                idempotencyRepository,
+                idempotencyEnabled
+        );
     }
 
     public BookingService(
@@ -105,6 +193,30 @@ public class BookingService {
             SeatHoldPort seatHoldPort,
             ApplicationEventPublisher eventPublisher
     ) {
+        this(
+                bookingRepository,
+                showtimeModuleApi,
+                clock,
+                transactionOperations,
+                bookedSeatCache,
+                seatHoldPort,
+                eventPublisher,
+                null,
+                true
+        );
+    }
+
+    public BookingService(
+            BookingRepository bookingRepository,
+            ShowtimeModuleApi showtimeModuleApi,
+            Clock clock,
+            TransactionOperations transactionOperations,
+            BookedSeatCachePort bookedSeatCache,
+            SeatHoldPort seatHoldPort,
+            ApplicationEventPublisher eventPublisher,
+            BookingIdempotencyRepository idempotencyRepository,
+            boolean idempotencyEnabled
+    ) {
         this.bookingRepository = bookingRepository;
         this.showtimeModuleApi = showtimeModuleApi;
         this.clock = clock;
@@ -113,15 +225,26 @@ public class BookingService {
                 : TransactionOperations.withoutTransaction();
         this.bookedSeatCache = bookedSeatCache != null ? bookedSeatCache : BookedSeatCachePort.NO_OP;
         this.seatHoldPort = seatHoldPort != null ? seatHoldPort : SeatHoldPort.NO_OP;
-        this.eventPublisher = eventPublisher;
+        this.eventPublisher = eventPublisher != null ? eventPublisher : NO_OP_EVENT_PUBLISHER;
+        this.idempotencyRepository = idempotencyRepository;
+        this.idempotencyEnabled = idempotencyEnabled;
     }
 
     public Booking createBooking(UUID userId, UUID showtimeId, List<UUID> seatIds) {
+        return createBooking(userId, showtimeId, seatIds, null);
+    }
+
+    public Booking createBooking(UUID userId, UUID showtimeId, List<UUID> seatIds, String idempotencyKey) {
         validateBookingRequest(userId, showtimeId, seatIds);
+        String normalizedKey = normalizeIdempotencyKey(idempotencyKey);
         List<UUID> sortedSeatIds = seatIds.stream().sorted().toList();
+        String requestHash = normalizedKey != null
+                ? computeRequestHash(userId, showtimeId, sortedSeatIds)
+                : null;
 
         SeatHoldPort.BookingAcquisition acquisition = seatHoldPort.acquireForBooking(showtimeId, sortedSeatIds, userId);
-        if (acquisition.isConflict()) {
+        boolean acquiredHold = !acquisition.isConflict();
+        if (!acquiredHold && normalizedKey == null) {
             throw new SeatAlreadyBookedException("Seat has already been booked");
         }
 
@@ -131,7 +254,23 @@ public class BookingService {
                     sortedSeatIds
             );
 
+            boolean[] newlyCreated = {false};
             Booking saved = transactionOperations.execute(status -> {
+                if (normalizedKey != null) {
+                    Instant now = clock.instant();
+                    boolean claimed = idempotencyRepository.tryClaim(
+                            userId,
+                            normalizedKey,
+                            requestHash,
+                            CREATED_STATUS,
+                            now,
+                            now.plus(IDEMPOTENCY_TTL)
+                    );
+                    if (!claimed) {
+                        return replayIdempotentBooking(userId, normalizedKey, requestHash);
+                    }
+                }
+
                 ShowtimeMetadata showtime = showtimeModuleApi.lockShowtimeMetadataForBooking(showtimeId);
                 validateShowtime(showtime, showtimeId);
                 validateSeatAuditoriums(showtime, sortedSeats);
@@ -142,15 +281,76 @@ public class BookingService {
 
                 Booking booking = new Booking(userId, showtimeId, bookingSeats, totalAmount);
                 Booking persisted = bookingRepository.save(booking);
-                publishEvent(new BookingCreatedEvent(persisted.getBookingId(), showtimeId, sortedSeatIds));
+                if (normalizedKey != null) {
+                    idempotencyRepository.complete(userId, normalizedKey, persisted.getBookingId(), CREATED_STATUS);
+                }
+                eventPublisher.publishEvent(new BookingCreatedEvent(
+                        persisted.getBookingId(),
+                        persisted.getShowtimeId(),
+                        persisted.getUserId(),
+                        sortedSeatIds,
+                        clock.instant()
+                ));
+                newlyCreated[0] = true;
                 return persisted;
             });
-            seatHoldPort.markSeatsBooked(showtimeId, sortedSeatIds);
+
+            if (newlyCreated[0]) {
+                seatHoldPort.markSeatsBooked(showtimeId, sortedSeatIds);
+            } else if (acquiredHold) {
+                seatHoldPort.releaseBookingLock(showtimeId, acquisition, true);
+            }
             return saved;
         } catch (RuntimeException ex) {
-            boolean restorePreviousHolds = !(ex instanceof SeatAlreadyBookedException);
-            seatHoldPort.releaseBookingLock(showtimeId, acquisition, restorePreviousHolds);
+            if (acquiredHold) {
+                boolean restorePreviousHolds = !(ex instanceof SeatAlreadyBookedException);
+                seatHoldPort.releaseBookingLock(showtimeId, acquisition, restorePreviousHolds);
+            }
             throw ex;
+        }
+    }
+
+    private String normalizeIdempotencyKey(String idempotencyKey) {
+        if (!idempotencyEnabled || idempotencyRepository == null || idempotencyKey == null) {
+            return null;
+        }
+        String trimmed = idempotencyKey.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        if (trimmed.length() > MAX_IDEMPOTENCY_KEY_LENGTH) {
+            throw new IllegalArgumentException(
+                    "Idempotency-Key must not exceed " + MAX_IDEMPOTENCY_KEY_LENGTH + " characters");
+        }
+        return trimmed;
+    }
+
+    private Booking replayIdempotentBooking(UUID userId, String idempotencyKey, String requestHash) {
+        BookingIdempotencyRecord existing = idempotencyRepository.find(userId, idempotencyKey)
+                .orElseThrow(() -> new IdempotencyConflictException(
+                        "Concurrent request with the same Idempotency-Key is already in progress"));
+        if (!requestHash.equals(existing.requestHash())) {
+            throw new IdempotencyConflictException(
+                    "Idempotency-Key was already used with a different request payload");
+        }
+        if (existing.bookingId() == null) {
+            throw new IdempotencyConflictException(
+                    "Request with the same Idempotency-Key is still being processed");
+        }
+        return bookingRepository.findByIdAndUserId(existing.bookingId(), userId)
+                .orElseThrow(() -> new BookingNotFoundException(existing.bookingId()));
+    }
+
+    private static String computeRequestHash(UUID userId, UUID showtimeId, List<UUID> sortedSeatIds) {
+        String payload = userId + ":" + showtimeId + ":" + sortedSeatIds.stream()
+                .map(UUID::toString)
+                .collect(Collectors.joining(","));
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(payload.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 algorithm is not available", ex);
         }
     }
 
@@ -167,10 +367,17 @@ public class BookingService {
 
     @Transactional
     public void cancelBooking(UUID userId, UUID bookingId) {
-        if (userId == null || bookingId == null) {
+        cancelBooking(userId, bookingId, false);
+    }
+
+    @Transactional
+    public void cancelBooking(UUID userId, UUID bookingId, boolean isAdmin) {
+        if (bookingId == null || (!isAdmin && userId == null)) {
             throw new IllegalArgumentException("userId and bookingId must not be null");
         }
-        Booking booking = bookingRepository.findByIdAndUserIdForUpdate(bookingId, userId)
+        Booking booking = (isAdmin
+                ? bookingRepository.findByIdForUpdate(bookingId)
+                : bookingRepository.findByIdAndUserIdForUpdate(bookingId, userId))
                 .orElseThrow(() -> new BookingNotFoundException(bookingId));
 
         if (booking.getStatus() == BookingStatus.CANCELLED) {
@@ -190,13 +397,13 @@ public class BookingService {
         List<UUID> releasedSeatIds = booking.getSeats().stream()
                 .map(bookingSeat::getSeatId)
                 .toList();
-        publishEvent(new BookingCancelledEvent(booking.getBookingId(), booking.getShowtimeId(), releasedSeatIds));
-    }
-
-    private void publishEvent(Object event) {
-        if (eventPublisher != null) {
-            eventPublisher.publishEvent(event);
-        }
+        eventPublisher.publishEvent(new BookingCancelledEvent(
+                booking.getBookingId(),
+                booking.getShowtimeId(),
+                booking.getUserId(),
+                releasedSeatIds,
+                now
+        ));
     }
 
     public List<Booking> getBookingsByUserId(UUID userId) {
@@ -206,11 +413,48 @@ public class BookingService {
         return bookingRepository.findAllByUserId(userId);
     }
 
+    @Transactional(readOnly = true)
+    public BookingPage getBookingSummariesByUserId(UUID userId, int page, int pageSize) {
+        if (userId == null) {
+            throw new IllegalArgumentException("userId must not be null");
+        }
+        validatePagination(page, pageSize);
+        return bookingRepository.findSummariesByUserId(userId, page, pageSize);
+    }
+
+    @Transactional(readOnly = true)
+    public BookingPage getAdminBookingSummaries(
+            BookingStatus status,
+            UUID userId,
+            UUID showtimeId,
+            int page,
+            int pageSize
+    ) {
+        validatePagination(page, pageSize);
+        return bookingRepository.findSummariesForAdmin(status, userId, showtimeId, page, pageSize);
+    }
+
+    private void validatePagination(int page, int pageSize) {
+        if (page < 1) {
+            throw new IllegalArgumentException("page must be at least 1");
+        }
+        if (pageSize < 1 || pageSize > MAX_PAGE_SIZE) {
+            throw new IllegalArgumentException("pageSize must be between 1 and " + MAX_PAGE_SIZE);
+        }
+    }
+
     public Booking getBookingByUserId(UUID userId, UUID bookingId) {
-        if (userId == null || bookingId == null) {
+        return getBooking(userId, bookingId, false);
+    }
+
+    @Transactional(readOnly = true)
+    public Booking getBooking(UUID userId, UUID bookingId, boolean isAdmin) {
+        if (bookingId == null || (!isAdmin && userId == null)) {
             throw new IllegalArgumentException("userId and bookingId must not be null");
         }
-        return bookingRepository.findByIdAndUserId(bookingId, userId)
+        return (isAdmin
+                ? bookingRepository.findById(bookingId)
+                : bookingRepository.findByIdAndUserId(bookingId, userId))
                 .orElseThrow(() -> new BookingNotFoundException(bookingId));
     }
 

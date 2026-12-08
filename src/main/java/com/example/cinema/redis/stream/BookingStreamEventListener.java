@@ -26,4 +26,14 @@ public class BookingStreamEventListener {
     public void onBookingCancelled(BookingCancelledEvent event) {
         producer.publishBookingEvent("BOOKING_CANCELLED", event.bookingId(), event.showtimeId(), event.seatIds());
     }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    public void onBookingModuleCreated(com.example.cinema.modules.booking.business.event.BookingCreatedEvent event) {
+        producer.publishBookingEvent("BOOKING_CREATED", event.bookingId(), event.showtimeId(), event.seatIds());
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    public void onBookingModuleCancelled(com.example.cinema.modules.booking.business.event.BookingCancelledEvent event) {
+        producer.publishBookingEvent("BOOKING_CANCELLED", event.bookingId(), event.showtimeId(), event.releasedSeatIds());
+    }
 }
