@@ -1,6 +1,8 @@
 package com.example.cinema.e2e;
 
 import com.example.cinema.modules.identity.business.UserRepository;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
@@ -45,6 +47,30 @@ class ObservabilityEndpointTest {
 
         assertThat(environment.getProperty("spring.threads.virtual.enabled", Boolean.class)).isTrue();
         assertThat(environment.getProperty("server.compression.enabled", Boolean.class)).isTrue();
-        assertThat(environment.getProperty("spring.datasource.hikari.maximum-pool-size", Integer.class)).isEqualTo(30);
+        assertThat(environment.getProperty("server.compression.min-response-size", Integer.class)).isEqualTo(512);
+        assertThat(environment.getProperty("spring.datasource.hikari.maximum-pool-size", Integer.class)).isEqualTo(50);
+        assertThat(environment.getProperty("spring.datasource.hikari.minimum-idle", Integer.class)).isEqualTo(15);
+        assertThat(environment.getProperty("spring.datasource.hikari.connection-timeout", Long.class)).isEqualTo(3000L);
+        assertThat(environment.getProperty("spring.jpa.properties.hibernate.jdbc.batch_size", Integer.class)).isEqualTo(25);
+        assertThat(environment.getProperty("spring.jpa.properties.hibernate.jdbc.batch_versioned_data", Boolean.class)).isTrue();
+        assertThat(environment.getProperty("spring.jpa.properties.hibernate.order_inserts", Boolean.class)).isTrue();
+        assertThat(environment.getProperty("spring.jpa.properties.hibernate.order_updates", Boolean.class)).isTrue();
+    }
+
+    @Test
+    void dockerfileEnforcesContainerJvmAndMemoryDefaults() throws Exception {
+        String dockerfile = Files.readString(Path.of("Dockerfile"));
+        assertThat(dockerfile)
+                .contains("AS build")
+                .contains("USER cinema")
+                .contains("ENV MALLOC_ARENA_MAX=2")
+                .contains("-XX:+UseContainerSupport")
+                .contains("-XX:MaxRAMPercentage=75.0")
+                .contains("-XX:MaxMetaspaceSize=160m")
+                .contains("-XX:MaxDirectMemorySize=128m")
+                .contains("-XX:+UseG1GC")
+                .contains("-XX:G1PeriodicGCInterval=15000")
+                .contains("-XX:+G1PeriodicGCInvokesConcurrent")
+                .contains("-XX:+ExitOnOutOfMemoryError");
     }
 }

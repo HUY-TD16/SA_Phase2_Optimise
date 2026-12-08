@@ -22,6 +22,7 @@ export const bookingLatency = new Trend('measured_booking_latency', true);
 export const seatMapLatency = new Trend('seat_map_latency', true);
 export const auditoriumListLatency = new Trend('auditorium_list_latency', true);
 export const payloadBytesTrend = new Trend('response_payload_bytes', false);
+export const gzipResponses = new Counter('gzip_responses');
 
 const MAX_TRACKED_STAGES = 8;
 const stageReqs = Array.from({ length: MAX_TRACKED_STAGES }, (_, i) => new Counter(`stage_${i}_reqs`));
@@ -92,7 +93,7 @@ export function extractErrorCode(resOrBody) {
 }
 
 export function apiRequest(method, path, payload, opts = {}) {
-    const { token = null, expected = [200], kind = 'read', phaseOverride = null, extraHeaders = {} } = opts;
+    const { token = null, expected = [200], kind = 'read', phaseOverride = null, extraHeaders = {}, timeout = '60s' } = opts;
     let phase = phaseOverride;
     if (!phase) {
         try { phase = exec.scenario.name === 'warmup' ? 'warmup' : 'measure'; } catch (_) { phase = 'setup'; }
@@ -106,6 +107,7 @@ export function apiRequest(method, path, payload, opts = {}) {
     );
     const res = http.request(method, BASE + path, payload == null ? null : JSON.stringify(payload), {
         headers,
+        timeout,
         tags: { name: `${method} ${route}`, kind, phase },
         responseCallback: http.expectedStatuses(...expected),
     });
@@ -115,7 +117,10 @@ export function apiRequest(method, path, payload, opts = {}) {
 
     if (phase === 'measure') {
         measuredRequests.add(1);
-        payloadBytesTrend.add(res.body ? res.body.length : 0);
+        const enc = String(res.headers['Content-Encoding'] || res.headers['content-encoding'] || '').toLowerCase();
+        if (enc.includes('gzip')) gzipResponses.add(1);
+        const contentLen = Number(res.headers['Content-Length'] || res.headers['content-length']);
+        payloadBytesTrend.add(Number.isFinite(contentLen) && contentLen > 0 ? contentLen : (res.body ? res.body.length : 0));
         technicalErrors.add(res.status === 0 || res.status >= 500);
         businessErrors.add(!ok && res.status >= 400 && res.status < 500);
         if (res.status === 429) rateLimited429.add(1);
@@ -137,7 +142,7 @@ export function openArrivalOptions({
     execFn = 'traffic', rate = Number(__ENV.RATE || 300), stages = null, stagePlan = null,
     durationSeconds = DURATION,
     preAllocatedVUs = Number(__ENV.PRE_ALLOCATED_VUS || 100),
-    maxVUs = Number(__ENV.MAX_VUS || 350), thresholds = {},
+    maxVUs = Number(__ENV.MAX_VUS || 350), setupTimeout = '120s', thresholds = {},
 } = {}) {
     const useStages = stagePlan?.stages || stages;
     const initRate = stagePlan?.startRate || (useStages?.length ? useStages[0].target : rate);
@@ -155,6 +160,7 @@ export function openArrivalOptions({
         : { executor: 'constant-arrival-rate', rate, timeUnit: '1s', duration: `${durationSeconds}s`, preAllocatedVUs, maxVUs, startTime, exec: execFn, gracefulStop: '5s' };
 
     return {
+        setupTimeout,
         scenarios,
         thresholds: Object.assign({ measured_technical_error: ['rate<0.10'] }, thresholds),
         summaryTrendStats: ['avg', 'med', 'p(95)', 'p(99)', 'max'],
@@ -167,7 +173,7 @@ export function loadFixtures() {
 }
 
 export function detectPaginationQuery(path, token, size = 20) {
-    const r = apiRequest('GET', `${path}?page=0&size=${size}`, null, { token, expected: [200, 400, 422], phaseOverride: 'setup' });
+    const r = apiRequest('GET', `${path}?page=0&size=${size}`, null, { token, expected: [200, 400, 422], phaseOverride: 'setup', timeout: '10s' });
     return r.status === 200 ? `page=0&size=${size}` : `page=1&pageSize=${size}&size=${size}`;
 }
 
@@ -233,7 +239,10 @@ export function buildSummary(script, result, extra = {}) {
             seatMapP95: v('seat_map_latency')['p(95)'] ?? null,
             auditoriumListP95: v('auditorium_list_latency')['p(95)'] ?? null,
         },
-        avgPayloadBytes: v('response_payload_bytes').avg ?? null,
+        uncompressedAvgPayloadBytes: v('response_payload_bytes').avg ?? null,
+        avgPayloadBytes: (v('gzip_responses').count || 0) > 0 && (v('http_reqs').count || 0) > 0 && (v('data_received').count || 0) > 0
+            ? Number((v('data_received').count / v('http_reqs').count).toFixed(1))
+            : (v('response_payload_bytes').avg ?? null),
     }, extra);
 
     const outPath = __ENV.SUMMARY_PATH || `load_test_v2/results/${script}-${Date.now()}.json`;
