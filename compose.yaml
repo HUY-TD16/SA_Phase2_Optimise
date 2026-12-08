@@ -1,3 +1,45 @@
+x-api-env: &api-env
+  SPRING_PROFILES_ACTIVE: local
+  SERVER_PORT: 8080
+  SERVER_ADDRESS: 0.0.0.0
+  DB_URL: jdbc:postgresql://db:5432/cinema
+  DB_USERNAME: cinema
+  DB_PASSWORD: ${DB_PASSWORD:-cinema}
+  AUTH_RATE_LIMIT_ENABLED: ${AUTH_RATE_LIMIT_ENABLED:-true}
+  CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+  REDIS_HOST: ${REDIS_HOST:-redis}
+  REDIS_PORT: ${REDIS_PORT:-6379}
+  CINEMA_CACHE_L1_ENABLED: ${CINEMA_CACHE_L1_ENABLED:-true}
+  CINEMA_CACHE_L2_ENABLED: ${CINEMA_CACHE_L2_ENABLED:-true}
+  CINEMA_SEAT_HOLD_ENABLED: ${CINEMA_SEAT_HOLD_ENABLED:-true}
+  CINEMA_STREAMS_ENABLED: ${CINEMA_STREAMS_ENABLED:-true}
+  CINEMA_CLUSTER_CACHE_SYNC_ENABLED: ${CINEMA_CLUSTER_CACHE_SYNC_ENABLED:-true}
+  CINEMA_CLUSTER_EXPOSE_NODE_HEADER: ${CINEMA_CLUSTER_EXPOSE_NODE_HEADER:-true}
+  VIRTUAL_THREADS_ENABLED: ${VIRTUAL_THREADS_ENABLED:-true}
+  DB_POOL_MAX_SIZE: ${DB_POOL_MAX_SIZE:-20}
+  DB_POOL_MIN_IDLE: ${DB_POOL_MIN_IDLE:-5}
+  SERVER_COMPRESSION_ENABLED: ${SERVER_COMPRESSION_ENABLED:-false}
+  SERVER_FORWARD_HEADERS_STRATEGY: ${SERVER_FORWARD_HEADERS_STRATEGY:-native}
+  JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET to at least 32 random bytes}
+  JWT_EXPIRATION_SECONDS: ${JWT_EXPIRATION_SECONDS:-3600}
+  JWT_REVOCATION_ENABLED: ${JWT_REVOCATION_ENABLED:-true}
+
+x-api-common: &api-common
+  image: cinema-backend:local
+  build: .
+  healthcheck:
+    test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/actuator/health/readiness | grep -q UP || exit 1"]
+    interval: 10s
+    timeout: 5s
+    retries: 10
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  mem_limit: 768m
+  cpus: 1.0
+
 services:
   db:
     image: postgres:17-alpine
@@ -7,6 +49,8 @@ services:
       - shared_preload_libraries=pg_stat_statements
       - -c
       - pg_stat_statements.track=all
+      - -c
+      - max_connections=200
     environment:
       POSTGRES_DB: cinema
       POSTGRES_USER: cinema
@@ -22,47 +66,6 @@ services:
       - "127.0.0.1:5432:5432"
     mem_limit: 512m
 
-  api:
-    build: .
-    environment:
-      SPRING_PROFILES_ACTIVE: local
-      SERVER_PORT: 8080
-      SERVER_ADDRESS: 0.0.0.0
-      DB_URL: jdbc:postgresql://db:5432/cinema
-      DB_USERNAME: cinema
-      DB_PASSWORD: ${DB_PASSWORD:-cinema}
-      AUTH_RATE_LIMIT_ENABLED: ${AUTH_RATE_LIMIT_ENABLED:-true}
-      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
-      REDIS_HOST: ${REDIS_HOST:-redis}
-      REDIS_PORT: ${REDIS_PORT:-6379}
-      CINEMA_CACHE_L1_ENABLED: ${CINEMA_CACHE_L1_ENABLED:-true}
-      CINEMA_CACHE_L2_ENABLED: ${CINEMA_CACHE_L2_ENABLED:-true}
-      CINEMA_SEAT_HOLD_ENABLED: ${CINEMA_SEAT_HOLD_ENABLED:-true}
-      CINEMA_STREAMS_ENABLED: ${CINEMA_STREAMS_ENABLED:-true}
-      VIRTUAL_THREADS_ENABLED: ${VIRTUAL_THREADS_ENABLED:-true}
-      DB_POOL_MAX_SIZE: ${DB_POOL_MAX_SIZE:-30}
-      DB_POOL_MIN_IDLE: ${DB_POOL_MIN_IDLE:-10}
-      SERVER_COMPRESSION_ENABLED: ${SERVER_COMPRESSION_ENABLED:-true}
-      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET to at least 32 random bytes}
-      JWT_EXPIRATION_SECONDS: ${JWT_EXPIRATION_SECONDS:-3600}
-      JWT_REVOCATION_ENABLED: ${JWT_REVOCATION_ENABLED:-true}
-      DEMO_ADMIN_USERNAME: ${DEMO_ADMIN_USERNAME:-}
-      DEMO_ADMIN_PASSWORD: ${DEMO_ADMIN_PASSWORD:-}
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/actuator/health/readiness | grep -q UP || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-    depends_on:
-      db:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    ports:
-      - "127.0.0.1:8080:8080"
-    mem_limit: 1024m
-    cpus: 2.0
-
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
@@ -74,6 +77,57 @@ services:
     ports:
       - "127.0.0.1:6379:6379"
     mem_limit: 320m
+
+  api:
+    <<: *api-common
+    environment:
+      <<: *api-env
+      CINEMA_NODE_ID: api-1
+      DEMO_ADMIN_USERNAME: ${DEMO_ADMIN_USERNAME:-}
+      DEMO_ADMIN_PASSWORD: ${DEMO_ADMIN_PASSWORD:-}
+    ports:
+      - "127.0.0.1:8081:8080"
+
+  api-2:
+    <<: *api-common
+    environment:
+      <<: *api-env
+      CINEMA_NODE_ID: api-2
+      DEMO_ADMIN_USERNAME: ""
+      DEMO_ADMIN_PASSWORD: ""
+    ports:
+      - "127.0.0.1:8082:8080"
+
+  api-3:
+    <<: *api-common
+    environment:
+      <<: *api-env
+      CINEMA_NODE_ID: api-3
+      DEMO_ADMIN_USERNAME: ""
+      DEMO_ADMIN_PASSWORD: ""
+    ports:
+      - "127.0.0.1:8083:8080"
+
+  nginx:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./infra/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "127.0.0.1:${NGINX_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+      api-2:
+        condition: service_healthy
+      api-3:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/nginx-health | grep -q UP || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    mem_limit: 128m
+    cpus: 0.5
 
   prometheus:
     image: prom/prometheus:v2.53.3
