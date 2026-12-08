@@ -26,6 +26,7 @@ public class RuntimeInfoContributor implements InfoContributor {
         runtime.put("hikariMaxPool", env.getProperty("spring.datasource.hikari.maximum-pool-size", Integer.class, 10));
         runtime.put("jdbcBatchSize", env.getProperty("spring.jpa.properties.hibernate.jdbc.batch_size", Integer.class, 0));
         runtime.put("compressionEnabled", env.getProperty("server.compression.enabled", Boolean.class, false));
+        runtime.put("nodeId", env.getProperty("cinema.cluster.node-id", "local"));
         builder.withDetail("runtime", runtime);
     }
 }

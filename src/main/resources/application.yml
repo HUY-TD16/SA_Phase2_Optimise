@@ -110,6 +110,11 @@ cinema:
     poll-interval: 100ms
     status-ttl: 10m
     max-delivery-attempts: 3
+  cluster:
+    node-id: ${CINEMA_NODE_ID:${HOSTNAME:local}}
+    cache-sync-enabled: ${CINEMA_CLUSTER_CACHE_SYNC_ENABLED:true}
+    cache-invalidation-channel: cinema:cluster:cache-invalidation
+    expose-node-header: ${CINEMA_CLUSTER_EXPOSE_NODE_HEADER:true}
   jwt:
     secret: ${JWT_SECRET:}
     expiration-seconds: ${JWT_EXPIRATION_SECONDS:3600}
@@ -120,6 +125,7 @@ cinema:
 
 server:
   port: ${SERVER_PORT:8080}
+  forward-headers-strategy: ${SERVER_FORWARD_HEADERS_STRATEGY:none}
   compression:
     enabled: ${SERVER_COMPRESSION_ENABLED:true}
     min-response-size: ${SERVER_COMPRESSION_MIN_SIZE:1024}
