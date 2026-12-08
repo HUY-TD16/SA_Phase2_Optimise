@@ -175,4 +175,36 @@ class AuditoriumServiceTest {
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.findActivePage(0, AuditoriumService.MAX_PAGE_SIZE + 1))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    void findActiveSummaryPageUsesAggregateSeatCountsAndDetailLoadsFullSeats() {
+        var room1 = new Auditorium(java.util.UUID.randomUUID(), "Room 01",
+                com.example.cinema.modules.theater.business.AuditoriumStatus.ACTIVE, null, NOW, NOW);
+        var seat1 = new Seat(java.util.UUID.randomUUID(), room1.id(), "A", 1, SeatType.STANDARD);
+
+        when(auditoriumRepository.findActive(0, 10))
+                .thenReturn(new com.example.cinema.modules.theater.business.AuditoriumSlice(List.of(room1), 1, 1));
+        when(seatRepository.countByAuditoriumIds(List.of(room1.id())))
+                .thenReturn(java.util.Map.of(room1.id(), 240));
+
+        var summaryPage = service.findActiveSummaryPage(0, 10);
+        assertThat(summaryPage.items()).hasSize(1);
+        assertThat(summaryPage.items().get(0).seatCount()).isEqualTo(240);
+        assertThat(summaryPage.items().get(0).seats()).isEmpty();
+        verify(seatRepository).countByAuditoriumIds(List.of(room1.id()));
+        org.mockito.Mockito.verify(seatRepository, org.mockito.Mockito.never()).findByAuditoriumIds(any());
+
+        when(auditoriumRepository.findById(room1.id())).thenReturn(Optional.of(room1));
+        when(seatRepository.findByAuditoriumId(room1.id())).thenReturn(List.of(seat1));
+
+        var detail = service.findActiveDetail(room1.id());
+        assertThat(detail.seatCount()).isEqualTo(1);
+        assertThat(detail.seats()).containsExactly(seat1);
+
+        var inactive = new Auditorium(java.util.UUID.randomUUID(), "Deleted Room",
+                com.example.cinema.modules.theater.business.AuditoriumStatus.INACTIVE, NOW, NOW, NOW);
+        when(auditoriumRepository.findById(inactive.id())).thenReturn(Optional.of(inactive));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.findActiveDetail(inactive.id()))
+                .isInstanceOf(com.example.cinema.modules.theater.business.AuditoriumNotFoundException.class);
+    }
 }

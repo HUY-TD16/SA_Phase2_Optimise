@@ -64,6 +64,7 @@ class TheaterHttpTest {
     void setUp() {
         cacheManager.getCacheNames().forEach(name -> cacheManager.getCache(name).clear());
         var room = new Auditorium(ROOM, "Room", AuditoriumStatus.ACTIVE, null, NOW, NOW);
+        when(auditoriums.findById(ROOM)).thenReturn(Optional.of(room));
         when(auditoriums.findByIdForUpdate(ROOM)).thenReturn(Optional.of(room));
         when(auditoriums.findActive()).thenReturn(List.of(room));
         when(auditoriums.findActive(0, 20)).thenReturn(new AuditoriumSlice(List.of(room), 1, 1));
@@ -72,6 +73,7 @@ class TheaterHttpTest {
         when(seats.findByAuditoriumId(any())).thenReturn(List.of(new Seat(SEAT, ROOM, "A", 1, SeatType.STANDARD)));
         when(seats.findByAuditoriumIds(any())).thenReturn(java.util.Map.of(
                 ROOM, List.of(new Seat(SEAT, ROOM, "A", 1, SeatType.STANDARD))));
+        when(seats.countByAuditoriumIds(any())).thenReturn(java.util.Map.of(ROOM, 1));
         when(seats.findSeatSnapshotsByAuditoriumId(any())).thenReturn(List.of(
                 new ShowtimeModuleApi.SeatSnapshot(SEAT, ROOM, "A", 1, ShowtimeModuleApi.SeatKind.STANDARD)));
         when(movies.findMovieForScheduling(MOVIE)).thenReturn(Optional.of(new MovieModuleApi.MovieSnapshot(MOVIE, 120)));
@@ -85,11 +87,22 @@ class TheaterHttpTest {
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.capacity").value(1));
         mvc.perform(get("/api/v1/admin/auditoriums").with(user("admin").roles("ADMIN")))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data[0].seats[0].row").value("A"))
+                .andExpect(jsonPath("$.data[0].capacity").value(1))
+                .andExpect(jsonPath("$.data[0].seats").doesNotExist())
                 .andExpect(jsonPath("$.pagination.page").value(0))
                 .andExpect(jsonPath("$.pagination.size").value(20))
                 .andExpect(jsonPath("$.pagination.totalElements").value(1))
                 .andExpect(jsonPath("$.pagination.totalPages").value(1));
+        mvc.perform(get("/api/v1/admin/auditoriums").param("includeSeats", "true").with(user("admin").roles("ADMIN")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].seats[0].row").value("A"));
+        mvc.perform(get("/api/v1/admin/auditoriums/{id}", ROOM).with(user("admin").roles("ADMIN")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.capacity").value(1))
+                .andExpect(jsonPath("$.seats[0].row").value("A"));
+        mvc.perform(get("/api/v1/admin/auditoriums/{id}", UUID.randomUUID()).with(user("admin").roles("ADMIN")))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("AUDITORIUM_NOT_FOUND"));
         mvc.perform(get("/api/v1/admin/auditoriums").param("page", "-1").with(user("admin").roles("ADMIN")))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
@@ -216,6 +229,7 @@ class TheaterHttpTest {
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.paths['/api/v1/admin/auditoriums'].get").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/admin/auditoriums'].post").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/admin/auditoriums/{id}'].get").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/admin/auditoriums/{id}'].delete").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/admin/showtimes'].post").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/admin/showtimes/{id}'].delete").exists())

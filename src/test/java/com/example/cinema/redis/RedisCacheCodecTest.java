@@ -65,7 +65,7 @@ class RedisCacheCodecTest {
                 codec.serialize(CacheNames.MOVIE_SCHEDULING, movieSnapshot)))
                 .isEqualTo(movieSnapshot);
 
-        // auditorium_active_page
+        // auditorium_active_page (full & summary)
         var room = new Auditorium(roomId, "IMAX 1", AuditoriumStatus.ACTIVE, null, NOW, NOW);
         var seat = new Seat(seatId, roomId, "A", 1, SeatType.VIP);
         var auditoriumPage = new AuditoriumPage(List.of(new AuditoriumWithSeats(room, List.of(seat))), 0, 20, 1, 1);
@@ -73,6 +73,12 @@ class RedisCacheCodecTest {
                 CacheNames.AUDITORIUM_ACTIVE_PAGE,
                 codec.serialize(CacheNames.AUDITORIUM_ACTIVE_PAGE, auditoriumPage)))
                 .isEqualTo(auditoriumPage);
+
+        var summaryPage = new AuditoriumPage(List.of(new AuditoriumWithSeats(room, 250, List.of())), 0, 20, 1, 1);
+        assertThat(codec.deserialize(
+                CacheNames.AUDITORIUM_ACTIVE_PAGE,
+                codec.serialize(CacheNames.AUDITORIUM_ACTIVE_PAGE, summaryPage)))
+                .isEqualTo(summaryPage);
 
         // auditorium_seat_layout
         var seatSnapshots = List.of(new ShowtimeModuleApi.SeatSnapshot(seatId, roomId, "A", 1, ShowtimeModuleApi.SeatKind.VIP));
