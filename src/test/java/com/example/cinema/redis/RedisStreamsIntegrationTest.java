@@ -65,7 +65,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "cinema.seat-hold.enabled=true",
         "cinema.streams.enabled=true",
         "cinema.streams.poll-interval=50ms",
-        "cinema.streams.poll-batch-size=20"
+        "cinema.streams.poll-batch-size=20",
+        "cinema.cache.l2.circuit-breaker-open-duration=1s",
+        "spring.data.redis.timeout=1000ms",
+        "spring.data.redis.connect-timeout=1000ms"
 })
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
