@@ -59,12 +59,14 @@ public class L2RedisCacheConfig {
             RedisCacheCodec codec,
             RedisCircuitBreaker circuitBreaker,
             ObjectProvider<Ticker> tickerProvider,
-            ObjectProvider<MeterRegistry> meterRegistryProvider
+            ObjectProvider<MeterRegistry> meterRegistryProvider,
+            ObjectProvider<CacheInvalidationBroadcaster> broadcasterProvider
     ) {
         Map<String, CaffeineCache> l1Caches = l1Properties.isEnabled()
                 ? L1CacheConfig.buildL1Caches(l1Properties, tickerProvider.getIfAvailable(Ticker::systemTicker))
                 : Map.of();
 
+        CacheInvalidationBroadcaster broadcaster = broadcasterProvider.getIfAvailable(() -> CacheInvalidationBroadcaster.NO_OP);
         MeterRegistry meterRegistry = meterRegistryProvider.getIfAvailable();
         List<Cache> caches = new ArrayList<>(ALL_CACHE_NAMES.size());
         for (String cacheName : ALL_CACHE_NAMES) {
@@ -72,14 +74,17 @@ public class L2RedisCacheConfig {
             if (l1 != null && meterRegistry != null) {
                 CaffeineCacheMetrics.monitor(meterRegistry, l1.getNativeCache(), cacheName);
             }
-            caches.add(new TwoLevelCache(
+            TwoLevelCache cache = new TwoLevelCache(
                     cacheName,
                     l1,
                     stringRedisTemplate,
                     codec,
                     l2Properties,
-                    circuitBreaker
-            ));
+                    circuitBreaker,
+                    broadcaster
+            );
+            broadcaster.registerCache(cache);
+            caches.add(cache);
         }
 
         SimpleCacheManager cacheManager = new SimpleCacheManager();

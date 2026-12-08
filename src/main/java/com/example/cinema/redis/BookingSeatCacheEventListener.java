@@ -37,4 +37,16 @@ public class BookingSeatCacheEventListener {
         bookedSeatCache.onSeatsReleased(event.showtimeId(), event.seatIds());
         seatHoldPort.releaseBookedGuards(event.showtimeId(), event.seatIds());
     }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    public void onBookingModuleCreated(com.example.cinema.modules.booking.business.event.BookingCreatedEvent event) {
+        bookedSeatCache.onSeatsBooked(event.showtimeId(), event.seatIds());
+        seatHoldPort.markSeatsBooked(event.showtimeId(), event.seatIds());
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    public void onBookingModuleCancelled(com.example.cinema.modules.booking.business.event.BookingCancelledEvent event) {
+        bookedSeatCache.onSeatsReleased(event.showtimeId(), event.releasedSeatIds());
+        seatHoldPort.releaseBookedGuards(event.showtimeId(), event.releasedSeatIds());
+    }
 }

@@ -260,7 +260,7 @@ class RedisSeatHoldIntegrationTest {
                 .andExpect(status().isCreated())
                 .andReturn();
         JsonNode bookingBody = objectMapper.readTree(bookingRes.getResponse().getContentAsString());
-        UUID bookingId = UUID.fromString(bookingBody.path("bookingId").asText());
+        UUID bookingId = UUID.fromString(bookingBody.path("data").path("bookingId").asText());
 
         // Seat guard is now marked booked so repeated attempts fail fast in Redis
         assertThat(stringRedisTemplate.opsForValue().get("showtime:" + showtimeId + ":seat:" + s1))

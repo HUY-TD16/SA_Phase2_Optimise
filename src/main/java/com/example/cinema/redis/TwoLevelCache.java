@@ -31,6 +31,7 @@ public class TwoLevelCache implements Cache {
     private final L2CacheProperties properties;
     private final RedisCircuitBreaker circuitBreaker;
     private final Duration baseTtl;
+    private final CacheInvalidationBroadcaster invalidationBroadcaster;
     private final ConcurrentHashMap<Object, Object> localLocks = new ConcurrentHashMap<>();
 
     public TwoLevelCache(
@@ -41,6 +42,18 @@ public class TwoLevelCache implements Cache {
             L2CacheProperties properties,
             RedisCircuitBreaker circuitBreaker
     ) {
+        this(name, l1Cache, redisTemplate, codec, properties, circuitBreaker, CacheInvalidationBroadcaster.NO_OP);
+    }
+
+    public TwoLevelCache(
+            String name,
+            CaffeineCache l1Cache,
+            StringRedisTemplate redisTemplate,
+            RedisCacheCodec codec,
+            L2CacheProperties properties,
+            RedisCircuitBreaker circuitBreaker,
+            CacheInvalidationBroadcaster invalidationBroadcaster
+    ) {
         this.name = name;
         this.l1Cache = l1Cache;
         this.redisTemplate = redisTemplate;
@@ -48,6 +61,9 @@ public class TwoLevelCache implements Cache {
         this.properties = properties;
         this.circuitBreaker = circuitBreaker;
         this.baseTtl = properties.ttlFor(name);
+        this.invalidationBroadcaster = invalidationBroadcaster != null
+                ? invalidationBroadcaster
+                : CacheInvalidationBroadcaster.NO_OP;
     }
 
     @Override
@@ -178,6 +194,7 @@ public class TwoLevelCache implements Cache {
         try {
             redisTemplate.delete(redisKey(key));
             circuitBreaker.recordSuccess();
+            invalidationBroadcaster.publishEvict(name, key);
         } catch (RuntimeException ex) {
             circuitBreaker.recordFailure("DEL " + name, ex);
         }
@@ -194,8 +211,27 @@ public class TwoLevelCache implements Cache {
         try {
             redisTemplate.opsForValue().increment(epochKey());
             circuitBreaker.recordSuccess();
+            invalidationBroadcaster.publishClear(name);
         } catch (RuntimeException ex) {
             circuitBreaker.recordFailure("INCR epoch " + name, ex);
+        }
+    }
+
+    /**
+     * Evicts only this node's in-process L1 entry when notified by a peer node (never re-broadcasts).
+     */
+    public void evictLocalL1(Object key) {
+        if (l1Cache != null && key != null) {
+            l1Cache.evict(key);
+        }
+    }
+
+    /**
+     * Clears only this node's in-process L1 cache when notified by a peer node (never re-broadcasts).
+     */
+    public void clearLocalL1() {
+        if (l1Cache != null) {
+            l1Cache.clear();
         }
     }
 

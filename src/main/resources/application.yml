@@ -100,6 +100,22 @@ cinema:
     ttl: ${CINEMA_SEAT_HOLD_TTL:300s}
     booking-lock-ttl: ${CINEMA_SEAT_HOLD_BOOKING_LOCK_TTL:15s}
     booked-guard-ttl: ${CINEMA_SEAT_HOLD_BOOKED_GUARD_TTL:60s}
+  streams:
+    enabled: ${CINEMA_STREAMS_ENABLED:true}
+    events-stream-key: cinema:stream:booking-events
+    requests-stream-key: cinema:stream:booking-requests
+    dlq-stream-key: cinema:stream:booking-dlq
+    consumer-group: cinema-workers
+    max-stream-length: 10000
+    poll-batch-size: 20
+    poll-interval: 100ms
+    status-ttl: 10m
+    max-delivery-attempts: 3
+  cluster:
+    node-id: ${CINEMA_NODE_ID:${HOSTNAME:local}}
+    cache-sync-enabled: ${CINEMA_CLUSTER_CACHE_SYNC_ENABLED:true}
+    cache-invalidation-channel: cinema:cluster:cache-invalidation
+    expose-node-header: ${CINEMA_CLUSTER_EXPOSE_NODE_HEADER:true}
   jwt:
     secret: ${JWT_SECRET:}
     expiration-seconds: ${JWT_EXPIRATION_SECONDS:3600}
@@ -110,6 +126,7 @@ cinema:
 
 server:
   port: ${SERVER_PORT:8080}
+  forward-headers-strategy: ${SERVER_FORWARD_HEADERS_STRATEGY:none}
   compression:
     enabled: ${SERVER_COMPRESSION_ENABLED:true}
     min-response-size: ${SERVER_COMPRESSION_MIN_SIZE:512}
