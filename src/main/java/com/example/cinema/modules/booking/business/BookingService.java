@@ -480,6 +480,19 @@ public class BookingService {
         return new SeatAvailabilitySummary(seats, bookedSeats);
     }
 
+    public long currentBookedSeatsVersion(UUID showtimeId) {
+        return bookedSeatCache.currentVersion(showtimeId);
+    }
+
+    public VersionedSeatAvailability getVersionedSeatAvailability(UUID showtimeId) {
+        List<SeatSnapshot> seats = showtimeModuleApi.findShowtimeSeats(showtimeId)
+                .orElseThrow(() -> new ShowtimeNotFoundException(showtimeId));
+        BookedSeatCachePort.VersionedBookedSeats bookedSeats = bookedSeatCache.getOrLoadVersioned(
+                showtimeId,
+                () -> bookingRepository.findBookedSeatIdSet(showtimeId));
+        return new VersionedSeatAvailability(seats, bookedSeats.bookedSeatIds(), bookedSeats.version());
+    }
+
     private BigDecimal getTotalAmount(List<bookingSeat> seats) {
         BigDecimal total = BigDecimal.ZERO;
         for (bookingSeat seat : seats) {

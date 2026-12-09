@@ -53,18 +53,24 @@ public class AdminTheaterController {
     }
 
     @GetMapping("/auditoriums")
-    @Operation(summary = "List active auditoriums and their seat layouts with pagination")
+    @Operation(summary = "List active auditoriums with pagination (omits heavy seat arrays unless includeSeats=true)")
     public AuditoriumListResponse listAuditoriums(
             @Parameter(description = "Zero-based page index", schema = @Schema(minimum = "0", defaultValue = "0"))
             @RequestParam(defaultValue = "0") int page,
             @Parameter(description = "Page size", schema = @Schema(minimum = "1", maximum = "50", defaultValue = "20"))
-            @RequestParam(defaultValue = "20") int size
+            @RequestParam(defaultValue = "20") int size,
+            @Parameter(description = "Include full seat arrays in each auditorium summary")
+            @RequestParam(defaultValue = "false") boolean includeSeats
     ) {
-        AuditoriumPage result = auditoriumService.findActivePage(page, size);
+        AuditoriumPage result = includeSeats
+                ? auditoriumService.findActivePage(page, size)
+                : auditoriumService.findActiveSummaryPage(page, size);
         List<AuditoriumResponse> data = new ArrayList<>(result.items().size());
         for (int i = 0; i < result.items().size(); i++) {
             AuditoriumWithSeats item = result.items().get(i);
-            data.add(toResponse(item.auditorium(), item.seats()));
+            data.add(includeSeats
+                    ? toResponse(item.auditorium(), item.seats())
+                    : toSummaryResponse(item.auditorium(), item.seatCount()));
         }
         return new AuditoriumListResponse(
                 data,
@@ -73,6 +79,13 @@ public class AdminTheaterController {
                         result.size(),
                         result.totalElements(),
                         result.totalPages()));
+    }
+
+    @GetMapping("/auditoriums/{id}")
+    @Operation(summary = "Get active auditorium details including its full ordered seat layout")
+    public AuditoriumResponse getAuditorium(@PathVariable UUID id) {
+        AuditoriumWithSeats detail = auditoriumService.findActiveDetail(id);
+        return toResponse(detail.auditorium(), detail.seats());
     }
 
     @PostMapping("/auditoriums")
@@ -108,6 +121,17 @@ public class AdminTheaterController {
 
     private AuditoriumResponse toResponse(Auditorium auditorium) {
         return toResponse(auditorium, auditoriumService.findSeats(auditorium.id()));
+    }
+
+    private AuditoriumResponse toSummaryResponse(Auditorium auditorium, int seatCount) {
+        return new AuditoriumResponse(
+                auditorium.id(),
+                auditorium.name(),
+                auditorium.status(),
+                seatCount,
+                auditorium.createdAt(),
+                auditorium.updatedAt(),
+                null);
     }
 
     private AuditoriumResponse toResponse(Auditorium auditorium, List<Seat> seats) {

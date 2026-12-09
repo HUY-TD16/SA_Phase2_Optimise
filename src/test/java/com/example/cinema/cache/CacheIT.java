@@ -24,6 +24,7 @@ import com.github.benmanes.caffeine.cache.Cache;
 import io.micrometer.core.instrument.FunctionCounter;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.persistence.EntityManagerFactory;
+import java.io.ByteArrayInputStream;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -39,6 +40,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntConsumer;
+import java.util.zip.GZIPInputStream;
 import org.hibernate.SessionFactory;
 import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.BeforeEach;
@@ -304,18 +306,28 @@ class CacheIT {
 
         // Admin auditorium create must immediately evict paginated auditoriums cache
         String createdRoomName = "CacheIT Room Created " + UUID.randomUUID();
-        mockMvc.perform(post("/api/v1/admin/auditoriums")
+        MvcResult createdRoomRes = mockMvc.perform(post("/api/v1/admin/auditoriums")
                         .with(user("admin").roles("ADMIN"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "name", createdRoomName,
                                 "seatLayout", List.of(Map.of("row", "A", "from", 1, "to", 2, "type", "STANDARD"))))))
-                .andExpect(status().isCreated());
+                .andExpect(status().isCreated())
+                .andReturn();
+        UUID createdRoomId = UUID.fromString(objectMapper.readTree(createdRoomRes.getResponse().getContentAsString())
+                .path("id").asText());
 
         mockMvc.perform(get("/api/v1/admin/auditoriums").param("page", "0").param("size", "20")
                         .with(user("admin").roles("ADMIN")))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data[*].name", hasItem(createdRoomName)));
+                .andExpect(jsonPath("$.data[*].name", hasItem(createdRoomName)))
+                .andExpect(jsonPath("$.data[0].seats").doesNotExist());
+
+        mockMvc.perform(get("/api/v1/admin/auditoriums/{id}", createdRoomId)
+                        .with(user("admin").roles("ADMIN")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.capacity").value(2))
+                .andExpect(jsonPath("$.seats.length()").value(2));
 
         // Pagination bounds are strictly validated
         mockMvc.perform(get("/api/v1/admin/auditoriums").param("page", "-1").param("size", "20")
@@ -377,6 +389,43 @@ class CacheIT {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].status").value("AVAILABLE"))
                 .andExpect(jsonPath("$[1].status").value("AVAILABLE"));
+        assertThat(stats.getPrepareStatementCount()).isZero();
+
+        // Pre-compressed gzip seat map (>= 512B) stays synchronized after booking with 0 SQL queries
+        AuditoriumFixture gzipRoom = seedAuditorium("Seat Gzip Room", 10);
+        UUID gzipShowtimeId = seedShowtime(movieId, gzipRoom.auditoriumId(), startsAt.plusSeconds(7200));
+        UUID gzipSeat = gzipRoom.seatIds().get(0);
+
+        MvcResult gzipWarm = mockMvc.perform(get("/api/v1/showtimes/{id}/seats", gzipShowtimeId)
+                        .header("Accept-Encoding", "gzip"))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(gzipWarm.getResponse().getHeader("Content-Encoding")).isEqualTo("gzip");
+        try (GZIPInputStream gis = new GZIPInputStream(new ByteArrayInputStream(gzipWarm.getResponse().getContentAsByteArray()))) {
+            JsonNode root = objectMapper.readTree(gis);
+            assertThat(root).hasSize(10);
+            assertThat(root.get(0).path("status").asText()).isEqualTo("AVAILABLE");
+        }
+
+        mockMvc.perform(post("/api/v1/bookings")
+                        .header("Authorization", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "showtimeId", gzipShowtimeId,
+                                "seatIds", List.of(gzipSeat)))))
+                .andExpect(status().isCreated());
+
+        stats.clear();
+        MvcResult gzipUpdated = mockMvc.perform(get("/api/v1/showtimes/{id}/seats", gzipShowtimeId)
+                        .header("Accept-Encoding", "gzip"))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(gzipUpdated.getResponse().getHeader("Content-Encoding")).isEqualTo("gzip");
+        try (GZIPInputStream gis = new GZIPInputStream(new ByteArrayInputStream(gzipUpdated.getResponse().getContentAsByteArray()))) {
+            JsonNode root = objectMapper.readTree(gis);
+            assertThat(root.get(0).path("id").asText()).isEqualTo(gzipSeat.toString());
+            assertThat(root.get(0).path("status").asText()).isEqualTo("BOOKED");
+        }
         assertThat(stats.getPrepareStatementCount()).isZero();
     }
 

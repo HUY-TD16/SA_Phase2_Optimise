@@ -4,8 +4,8 @@ import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.locks.ReentrantLock;
 import org.springframework.cache.Cache;
 import org.springframework.cache.caffeine.CaffeineCache;
 import org.springframework.cache.support.SimpleValueWrapper;
@@ -24,6 +24,8 @@ public class TwoLevelCache implements Cache {
             Long.class
     );
 
+    private static final int LOCK_STRIPES = 64;
+
     private final String name;
     private final CaffeineCache l1Cache;
     private final StringRedisTemplate redisTemplate;
@@ -32,7 +34,7 @@ public class TwoLevelCache implements Cache {
     private final RedisCircuitBreaker circuitBreaker;
     private final Duration baseTtl;
     private final CacheInvalidationBroadcaster invalidationBroadcaster;
-    private final ConcurrentHashMap<Object, Object> localLocks = new ConcurrentHashMap<>();
+    private final ReentrantLock[] localLocks = createLocks(LOCK_STRIPES);
 
     public TwoLevelCache(
             String name,
@@ -122,56 +124,55 @@ public class TwoLevelCache implements Cache {
             }
         }
 
-        Object lock = localLocks.computeIfAbsent(key, ignored -> new Object());
+        ReentrantLock lock = lockFor(key);
+        lock.lock();
         try {
-            synchronized (lock) {
+            if (l1Cache != null) {
+                ValueWrapper l1Value = l1Cache.get(key);
+                if (l1Value != null) {
+                    return (T) l1Value.get();
+                }
+            }
+
+            ValueWrapper l2Value = readFromRedis(key);
+            if (l2Value != null) {
                 if (l1Cache != null) {
-                    ValueWrapper l1Value = l1Cache.get(key);
-                    if (l1Value != null) {
-                        return (T) l1Value.get();
-                    }
+                    l1Cache.put(key, l2Value.get());
                 }
+                return (T) l2Value.get();
+            }
 
-                ValueWrapper l2Value = readFromRedis(key);
-                if (l2Value != null) {
-                    if (l1Cache != null) {
-                        l1Cache.put(key, l2Value.get());
-                    }
-                    return (T) l2Value.get();
-                }
+            String lockKey = lockKey(key);
+            String lockToken = UUID.randomUUID().toString();
+            boolean distributedLockAcquired = tryAcquireDistributedLock(lockKey, lockToken);
 
-                String lockKey = lockKey(key);
-                String lockToken = UUID.randomUUID().toString();
-                boolean distributedLockAcquired = tryAcquireDistributedLock(lockKey, lockToken);
-
-                if (!distributedLockAcquired && circuitBreaker.isAvailable()) {
-                    for (int attempt = 0; attempt < properties.getStampedeWaitRetries(); attempt++) {
-                        sleepQuietly(properties.getStampedeWaitBackoffMs());
-                        ValueWrapper populated = readFromRedis(key);
-                        if (populated != null) {
-                            if (l1Cache != null) {
-                                l1Cache.put(key, populated.get());
-                            }
-                            return (T) populated.get();
+            if (!distributedLockAcquired && circuitBreaker.isAvailable()) {
+                for (int attempt = 0; attempt < properties.getStampedeWaitRetries(); attempt++) {
+                    sleepQuietly(properties.getStampedeWaitBackoffMs());
+                    ValueWrapper populated = readFromRedis(key);
+                    if (populated != null) {
+                        if (l1Cache != null) {
+                            l1Cache.put(key, populated.get());
                         }
-                    }
-                }
-
-                try {
-                    T loaded = invokeLoader(key, valueLoader);
-                    writeToRedis(key, loaded);
-                    if (l1Cache != null) {
-                        l1Cache.put(key, loaded);
-                    }
-                    return loaded;
-                } finally {
-                    if (distributedLockAcquired) {
-                        releaseDistributedLock(lockKey, lockToken);
+                        return (T) populated.get();
                     }
                 }
             }
+
+            try {
+                T loaded = invokeLoader(key, valueLoader);
+                writeToRedis(key, loaded);
+                if (l1Cache != null) {
+                    l1Cache.put(key, loaded);
+                }
+                return loaded;
+            } finally {
+                if (distributedLockAcquired) {
+                    releaseDistributedLock(lockKey, lockToken);
+                }
+            }
         } finally {
-            localLocks.remove(key, lock);
+            lock.unlock();
         }
     }
 
@@ -319,6 +320,19 @@ public class TwoLevelCache implements Cache {
     private String currentEpoch() {
         String value = redisTemplate.opsForValue().get(epochKey());
         return value != null ? value : "0";
+    }
+
+    private ReentrantLock lockFor(Object key) {
+        int index = key == null ? 0 : Math.floorMod(key.hashCode(), localLocks.length);
+        return localLocks[index];
+    }
+
+    private static ReentrantLock[] createLocks(int count) {
+        ReentrantLock[] locks = new ReentrantLock[count];
+        for (int i = 0; i < count; i++) {
+            locks[i] = new ReentrantLock();
+        }
+        return locks;
     }
 
     private static <T> T invokeLoader(Object key, Callable<T> valueLoader) {
