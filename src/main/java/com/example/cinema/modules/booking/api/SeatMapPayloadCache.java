@@ -13,7 +13,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.zip.Deflater;
 import java.util.zip.GZIPOutputStream;
 
@@ -24,6 +24,7 @@ import java.util.zip.GZIPOutputStream;
  */
 final class SeatMapPayloadCache {
 
+    private static final int LOCK_STRIPES = 64;
     private static final int MAX_LAYOUT_CACHE_WEIGHT_BYTES = 32 * 1024 * 1024;
     private static final int MAX_PAYLOAD_CACHE_WEIGHT_BYTES = 32 * 1024 * 1024;
     private static final byte[] EMPTY_JSON_ARRAY = "[]".getBytes(StandardCharsets.UTF_8);
@@ -34,7 +35,7 @@ final class SeatMapPayloadCache {
 
     private final Cache<UUID, SeatLayoutTemplate> layoutTemplates;
     private final Cache<UUID, SeatMapPayload> showtimePayloads;
-    private final ConcurrentHashMap<UUID, Object> rebuildLocks = new ConcurrentHashMap<>();
+    private final ReentrantLock[] rebuildLocks = createLocks(LOCK_STRIPES);
 
     SeatMapPayloadCache() {
         this.layoutTemplates = Caffeine.newBuilder()
@@ -50,45 +51,71 @@ final class SeatMapPayloadCache {
     }
 
     SeatMapPayload resolve(UUID showtimeId, BookingService bookingService) {
+        return resolve(showtimeId, bookingService, false);
+    }
+
+    SeatMapPayload resolve(UUID showtimeId, BookingService bookingService, boolean wantsGzip) {
         if (showtimeId == null) {
             VersionedSeatAvailability availability = bookingService.getVersionedSeatAvailability(null);
-            return new SeatMapPayload(-1L, renderJson(availability.seats(), availability.bookedSeatIds()));
+            SeatMapPayload payload = new SeatMapPayload(-1L, renderJson(availability.seats(), availability.bookedSeatIds()));
+            if (wantsGzip && payload.rawJson().length >= ShowtimeSeatController.GZIP_MIN_RESPONSE_BYTES) {
+                payload.getOrBuildGzip();
+            }
+            return payload;
         }
 
-        long currentVersion = bookingService.currentBookedSeatsVersion(showtimeId);
-        if (currentVersion > 0L) {
+        long observedVersion = bookingService.currentBookedSeatsVersion(showtimeId);
+        if (observedVersion > 0L) {
             SeatMapPayload cached = showtimePayloads.getIfPresent(showtimeId);
-            if (cached != null && cached.version() == currentVersion) {
+            if (cached != null && cached.version() >= observedVersion) {
                 return cached;
             }
         }
 
-        Object lock = rebuildLocks.computeIfAbsent(showtimeId, ignored -> new Object());
+        ReentrantLock lock = lockFor(showtimeId);
+        lock.lock();
         try {
-            synchronized (lock) {
+            SeatMapPayload cached = showtimePayloads.getIfPresent(showtimeId);
+            if (observedVersion > 0L) {
+                if (cached != null && cached.version() >= observedVersion) {
+                    return cached;
+                }
+            } else {
                 long recheckVersion = bookingService.currentBookedSeatsVersion(showtimeId);
-                if (recheckVersion > 0L) {
-                    SeatMapPayload cached = showtimePayloads.getIfPresent(showtimeId);
-                    if (cached != null && cached.version() == recheckVersion) {
-                        return cached;
-                    }
+                if (recheckVersion > 0L && cached != null && cached.version() == recheckVersion) {
+                    return cached;
                 }
-                VersionedSeatAvailability availability = bookingService.getVersionedSeatAvailability(showtimeId);
-                byte[] rawJson = renderJson(availability.seats(), availability.bookedSeatIds());
-                SeatMapPayload built = new SeatMapPayload(availability.version(), rawJson);
-                if (availability.version() > 0L) {
-                    showtimePayloads.asMap().compute(showtimeId, (ignored, existing) -> {
-                        if (existing != null && existing.version() >= built.version()) {
-                            return existing;
-                        }
-                        return built;
-                    });
-                }
-                return built;
             }
+            VersionedSeatAvailability availability = bookingService.getVersionedSeatAvailability(showtimeId);
+            byte[] rawJson = renderJson(availability.seats(), availability.bookedSeatIds());
+            SeatMapPayload built = new SeatMapPayload(availability.version(), rawJson);
+            if (wantsGzip && rawJson.length >= ShowtimeSeatController.GZIP_MIN_RESPONSE_BYTES) {
+                built.getOrBuildGzip();
+            }
+            if (availability.version() > 0L) {
+                showtimePayloads.asMap().compute(showtimeId, (ignored, existing) -> {
+                    if (existing != null && existing.version() >= built.version()) {
+                        return existing;
+                    }
+                    return built;
+                });
+            }
+            return built;
         } finally {
-            rebuildLocks.remove(showtimeId, lock);
+            lock.unlock();
         }
+    }
+
+    private ReentrantLock lockFor(UUID showtimeId) {
+        return rebuildLocks[Math.floorMod(showtimeId.hashCode(), rebuildLocks.length)];
+    }
+
+    private static ReentrantLock[] createLocks(int count) {
+        ReentrantLock[] locks = new ReentrantLock[count];
+        for (int i = 0; i < count; i++) {
+            locks[i] = new ReentrantLock();
+        }
+        return locks;
     }
 
     byte[] renderJson(List<SeatSnapshot> seats, Set<UUID> bookedSeatIds) {
@@ -123,11 +150,14 @@ final class SeatMapPayloadCache {
 
         private final long version;
         private final byte[] rawJson;
+        private final int estimatedWeight;
+        private final ReentrantLock gzipLock = new ReentrantLock();
         private volatile byte[] gzipJson;
 
         SeatMapPayload(long version, byte[] rawJson) {
             this.version = version;
             this.rawJson = rawJson;
+            this.estimatedWeight = Math.max(1, rawJson.length + (rawJson.length >>> 2));
         }
 
         long version() {
@@ -143,17 +173,19 @@ final class SeatMapPayloadCache {
             if (cached != null) {
                 return cached;
             }
-            synchronized (this) {
+            gzipLock.lock();
+            try {
                 if (gzipJson == null) {
                     gzipJson = gzipBestSpeed(rawJson);
                 }
                 return gzipJson;
+            } finally {
+                gzipLock.unlock();
             }
         }
 
         int estimatedWeight() {
-            byte[] gz = gzipJson;
-            return Math.max(1, rawJson.length + (gz != null ? gz.length : 0));
+            return estimatedWeight;
         }
     }
 

@@ -11,8 +11,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -46,7 +46,7 @@ public class RedisBookedSeatCacheAdapter implements BookedSeatCachePort {
                 ver = redis.call('get', KEYS[2])
             end
             local members = redis.call('smembers', KEYS[1])
-            local out = { tostring(ver) }
+            local out = { string.format('%.0f', tonumber(ver)) }
             for i = 1, #members do
                 out[#out + 1] = members[i]
             end
@@ -124,12 +124,14 @@ public class RedisBookedSeatCacheAdapter implements BookedSeatCachePort {
             Long.class
     );
 
+    private static final int LOCK_STRIPES = 64;
+
     private final StringRedisTemplate redisTemplate;
     private final L2CacheProperties properties;
     private final RedisCircuitBreaker circuitBreaker;
-    private final ConcurrentHashMap<UUID, Object> showtimeLocks = new ConcurrentHashMap<>();
+    private final ReentrantLock[] showtimeLocks = createLocks(LOCK_STRIPES);
     private final Cache<UUID, LocalBookedSnapshot> localSnapshots;
-    private final AtomicLong versionSeed = new AtomicLong(Math.max(1L, System.currentTimeMillis() * 1000L));
+    private final AtomicLong versionSeed = new AtomicLong(Math.max(1L, System.currentTimeMillis()));
 
     public RedisBookedSeatCacheAdapter(
             StringRedisTemplate redisTemplate,
@@ -181,10 +183,10 @@ public class RedisBookedSeatCacheAdapter implements BookedSeatCachePort {
             return new VersionedBookedSeats(dbLoader.get(), -1L);
         }
 
-        long remoteVersion = currentVersion(showtimeId);
-        if (remoteVersion > 0L) {
-            LocalBookedSnapshot local = localSnapshots.getIfPresent(showtimeId);
-            if (local != null && local.version() == remoteVersion) {
+        LocalBookedSnapshot local = localSnapshots.getIfPresent(showtimeId);
+        if (local != null) {
+            long remoteVersion = currentVersion(showtimeId);
+            if (remoteVersion > 0L && local.version() == remoteVersion) {
                 return new VersionedBookedSeats(local.bookedSeatIds(), local.version());
             }
         }
@@ -198,30 +200,29 @@ public class RedisBookedSeatCacheAdapter implements BookedSeatCachePort {
             return new VersionedBookedSeats(dbLoader.get(), -1L);
         }
 
-        Object lock = showtimeLocks.computeIfAbsent(showtimeId, ignored -> new Object());
+        ReentrantLock lock = lockFor(showtimeId);
+        lock.lock();
         try {
-            synchronized (lock) {
+            LocalBookedSnapshot lockLocal = localSnapshots.getIfPresent(showtimeId);
+            if (lockLocal != null) {
                 long recheckVer = currentVersion(showtimeId);
-                if (recheckVer > 0L) {
-                    LocalBookedSnapshot local = localSnapshots.getIfPresent(showtimeId);
-                    if (local != null && local.version() == recheckVer) {
-                        return new VersionedBookedSeats(local.bookedSeatIds(), local.version());
-                    }
+                if (recheckVer > 0L && lockLocal.version() == recheckVer) {
+                    return new VersionedBookedSeats(lockLocal.bookedSeatIds(), lockLocal.version());
                 }
-                LocalBookedSnapshot rechecked = readFromRedis(showtimeId);
-                if (rechecked != null) {
-                    cacheLocalSnapshot(showtimeId, rechecked);
-                    return new VersionedBookedSeats(rechecked.bookedSeatIds(), rechecked.version());
-                }
-                Set<UUID> fromDb = Collections.unmodifiableSet(new HashSet<>(dbLoader.get()));
-                long writtenVersion = writeToRedis(showtimeId, fromDb);
-                if (writtenVersion > 0L) {
-                    cacheLocalSnapshot(showtimeId, new LocalBookedSnapshot(writtenVersion, fromDb));
-                }
-                return new VersionedBookedSeats(fromDb, writtenVersion);
             }
+            LocalBookedSnapshot rechecked = readFromRedis(showtimeId);
+            if (rechecked != null) {
+                cacheLocalSnapshot(showtimeId, rechecked);
+                return new VersionedBookedSeats(rechecked.bookedSeatIds(), rechecked.version());
+            }
+            Set<UUID> fromDb = Collections.unmodifiableSet(new HashSet<>(dbLoader.get()));
+            long writtenVersion = writeToRedis(showtimeId, fromDb);
+            if (writtenVersion > 0L) {
+                cacheLocalSnapshot(showtimeId, new LocalBookedSnapshot(writtenVersion, fromDb));
+            }
+            return new VersionedBookedSeats(fromDb, writtenVersion);
         } finally {
-            showtimeLocks.remove(showtimeId, lock);
+            lock.unlock();
         }
     }
 
@@ -339,7 +340,19 @@ public class RedisBookedSeatCacheAdapter implements BookedSeatCachePort {
     }
 
     private long nextVersionSeed() {
-        return versionSeed.updateAndGet(prev -> Math.max(System.currentTimeMillis() * 1000L, prev + 1L));
+        return versionSeed.updateAndGet(prev -> Math.max(System.currentTimeMillis(), prev + 1L));
+    }
+
+    private ReentrantLock lockFor(UUID showtimeId) {
+        return showtimeLocks[Math.floorMod(showtimeId.hashCode(), showtimeLocks.length)];
+    }
+
+    private static ReentrantLock[] createLocks(int count) {
+        ReentrantLock[] locks = new ReentrantLock[count];
+        for (int i = 0; i < count; i++) {
+            locks[i] = new ReentrantLock();
+        }
+        return locks;
     }
 
     private LocalBookedSnapshot readFromRedis(UUID showtimeId) {

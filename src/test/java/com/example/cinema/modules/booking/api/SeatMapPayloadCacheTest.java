@@ -19,6 +19,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.GZIPInputStream;
@@ -137,5 +138,84 @@ class SeatMapPayloadCacheTest {
         cache.resolve(showtimeId, bookingService);
         cache.resolve(showtimeId, bookingService);
         verify(bookingService, times(4)).getVersionedSeatAvailability(showtimeId);
+    }
+
+    @Test
+    void handlesConcurrentVirtualThreadReadsWithGzipAndVersionUpdatesWithoutConvoyOrPinning() throws Exception {
+        SeatMapPayloadCache cache = new SeatMapPayloadCache();
+        BookingService bookingService = Mockito.mock(BookingService.class);
+        UUID showtimeId = UUID.randomUUID();
+        UUID roomId = UUID.randomUUID();
+        int seatCount = 4000;
+        List<SeatSnapshot> seats = new ArrayList<>(seatCount);
+        for (int i = 0; i < seatCount; i++) {
+            seats.add(new SeatSnapshot(
+                    UUID.randomUUID(),
+                    roomId,
+                    "R" + (i / 40),
+                    (i % 40) + 1,
+                    i % 5 == 0 ? SeatKind.VIP : SeatKind.STANDARD));
+        }
+
+        AtomicLong version = new AtomicLong(1L);
+        AtomicInteger loads = new AtomicInteger();
+        when(bookingService.currentBookedSeatsVersion(showtimeId)).thenAnswer(inv -> version.get());
+        when(bookingService.getVersionedSeatAvailability(showtimeId)).thenAnswer(inv -> {
+            loads.incrementAndGet();
+            long v = version.get();
+            Set<UUID> booked = Set.of(seats.get((int) (v % seatCount)).seatId());
+            return new VersionedSeatAvailability(seats, booked, v);
+        });
+
+        int virtualThreads = 128;
+        int readsPerThread = 4;
+        CountDownLatch ready = new CountDownLatch(virtualThreads);
+        CountDownLatch start = new CountDownLatch(1);
+        AtomicBoolean mutating = new AtomicBoolean(true);
+
+        Thread mutator = Thread.ofPlatform().daemon(true).start(() -> {
+            try {
+                start.await(5, TimeUnit.SECONDS);
+                while (mutating.get()) {
+                    Thread.sleep(5L);
+                    version.incrementAndGet();
+                }
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        try (ExecutorService vPool = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<Void>> futures = new ArrayList<>(virtualThreads);
+            for (int t = 0; t < virtualThreads; t++) {
+                futures.add(vPool.submit(() -> {
+                    ready.countDown();
+                    start.await(5, TimeUnit.SECONDS);
+                    for (int r = 0; r < readsPerThread; r++) {
+                        long minExpectedVersion = version.get();
+                        SeatMapPayloadCache.SeatMapPayload payload = cache.resolve(showtimeId, bookingService, true);
+                        assertThat(payload.version()).isGreaterThanOrEqualTo(minExpectedVersion);
+                        byte[] gz = payload.getOrBuildGzip();
+                        try (GZIPInputStream gis = new GZIPInputStream(new ByteArrayInputStream(gz))) {
+                            byte[] inflated = gis.readAllBytes();
+                            assertThat(inflated).isEqualTo(payload.rawJson());
+                        }
+                    }
+                    return null;
+                }));
+            }
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            for (Future<Void> f : futures) {
+                f.get(10, TimeUnit.SECONDS);
+            }
+        } finally {
+            mutating.set(false);
+            mutator.interrupt();
+            mutator.join(2000L);
+        }
+
+        int totalReads = virtualThreads * readsPerThread;
+        assertThat(loads.get()).isGreaterThanOrEqualTo(1).isLessThan(totalReads / 2);
     }
 }

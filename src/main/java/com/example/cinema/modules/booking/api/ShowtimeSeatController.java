@@ -50,9 +50,10 @@ public class ShowtimeSeatController {
     )
     @ApiResponse(responseCode = "404", description = "Showtime not found")
     public ResponseEntity<byte[]> list(@PathVariable UUID id, HttpServletRequest request) {
-        SeatMapPayloadCache.SeatMapPayload payload = payloadCache.resolve(id, bookingService);
+        boolean wantsGzip = acceptsGzip(request);
+        SeatMapPayloadCache.SeatMapPayload payload = payloadCache.resolve(id, bookingService, wantsGzip);
         byte[] raw = payload.rawJson();
-        if (raw.length >= GZIP_MIN_RESPONSE_BYTES && acceptsGzip(request)) {
+        if (raw.length >= GZIP_MIN_RESPONSE_BYTES && wantsGzip) {
             byte[] gz = payload.getOrBuildGzip();
             return ResponseEntity.ok()
                     .contentType(MediaType.APPLICATION_JSON)
