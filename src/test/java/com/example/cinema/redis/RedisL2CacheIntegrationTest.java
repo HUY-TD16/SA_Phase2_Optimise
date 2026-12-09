@@ -229,6 +229,16 @@ class RedisL2CacheIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].status").value("AVAILABLE"));
         assertThat(stats.getPrepareStatementCount()).isZero();
+
+        // Evicting Redis showtime keys must invalidate in-process snapshot & payload cache too
+        bookedSeatCache.evictShowtime(showtimeId);
+        stats.clear();
+        mockMvc.perform(get("/api/v1/showtimes/{id}/seats", showtimeId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].status").value("AVAILABLE"));
+        assertThat(stats.getPrepareStatementCount())
+                .as("After evicting Redis booked-seat keys, warm L1 layout reloads booked seats from PostgreSQL (1 SQL)")
+                .isEqualTo(1);
     }
 
     @Test

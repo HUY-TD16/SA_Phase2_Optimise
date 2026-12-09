@@ -32,9 +32,23 @@ public interface BookedSeatCachePort {
 
     Set<UUID> getOrLoad(UUID showtimeId, Supplier<Set<UUID>> dbLoader);
 
+    default long currentVersion(UUID showtimeId) {
+        return -1L;
+    }
+
+    default VersionedBookedSeats getOrLoadVersioned(UUID showtimeId, Supplier<Set<UUID>> dbLoader) {
+        return new VersionedBookedSeats(getOrLoad(showtimeId, dbLoader), -1L);
+    }
+
     void onSeatsBooked(UUID showtimeId, Collection<UUID> seatIds);
 
     void onSeatsReleased(UUID showtimeId, Collection<UUID> seatIds);
 
     void evictShowtime(UUID showtimeId);
+
+    record VersionedBookedSeats(Set<UUID> bookedSeatIds, long version) {
+        public VersionedBookedSeats {
+            bookedSeatIds = bookedSeatIds == null ? Set.of() : bookedSeatIds;
+        }
+    }
 }

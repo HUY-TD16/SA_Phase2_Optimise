@@ -26,6 +26,18 @@ public interface SeatRepository {
         return seatsByAuditorium;
     }
 
+    default Map<UUID, Integer> countByAuditoriumIds(Collection<UUID> auditoriumIds) {
+        if (auditoriumIds == null || auditoriumIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, List<Seat>> seatsByAuditorium = findByAuditoriumIds(auditoriumIds);
+        Map<UUID, Integer> counts = new LinkedHashMap<>();
+        for (Map.Entry<UUID, List<Seat>> entry : seatsByAuditorium.entrySet()) {
+            counts.put(entry.getKey(), entry.getValue() == null ? 0 : entry.getValue().size());
+        }
+        return counts;
+    }
+
     default List<SeatSnapshot> findSeatSnapshotsByAuditoriumId(UUID auditoriumId) {
         List<Seat> seats = findByAuditoriumId(auditoriumId);
         List<SeatSnapshot> snapshots = new ArrayList<>(seats.size());

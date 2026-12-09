@@ -53,6 +53,22 @@ class SeatRepositoryAdapter implements SeatRepository {
     }
 
     @Override
+    public Map<UUID, Integer> countByAuditoriumIds(Collection<UUID> auditoriumIds) {
+        if (auditoriumIds == null || auditoriumIds.isEmpty()) {
+            return Map.of();
+        }
+        List<Object[]> rows = seatRepository.countSeatsByAuditoriumIdIn(auditoriumIds);
+        Map<UUID, Integer> counts = new LinkedHashMap<>(rows.size());
+        for (int i = 0; i < rows.size(); i++) {
+            Object[] row = rows.get(i);
+            UUID auditoriumId = (UUID) row[0];
+            int count = ((Number) row[1]).intValue();
+            counts.put(auditoriumId, count);
+        }
+        return counts;
+    }
+
+    @Override
     @Cacheable(
             cacheNames = CacheNames.AUDITORIUM_SEAT_LAYOUT,
             key = "#auditoriumId",

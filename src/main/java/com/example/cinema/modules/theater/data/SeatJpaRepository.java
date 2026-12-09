@@ -27,6 +27,14 @@ public interface SeatJpaRepository extends JpaRepository<SeatEntity, UUID> {
     List<Seat> findAllSeatsByAuditoriumIdIn(Collection<UUID> auditoriumIds);
 
     @Query("""
+            select s.auditoriumId, count(s)
+            from SeatEntity s
+            where s.auditoriumId in :auditoriumIds
+            group by s.auditoriumId
+            """)
+    List<Object[]> countSeatsByAuditoriumIdIn(Collection<UUID> auditoriumIds);
+
+    @Query("""
             select new com.example.cinema.modules.theater.business.ShowtimeModuleApi$SeatSnapshot(
                 s.id,
                 s.auditoriumId,

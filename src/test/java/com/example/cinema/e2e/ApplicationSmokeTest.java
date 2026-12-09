@@ -5,6 +5,7 @@ import com.example.cinema.config.DemoAdminSeeder;
 import com.example.cinema.config.JwtTokenService;
 import com.example.cinema.modules.booking.api.BookingController;
 import com.example.cinema.modules.booking.api.ShowtimeSeatController;
+import com.example.cinema.modules.booking.business.BookingPage;
 import com.example.cinema.modules.booking.business.BookingRepository;
 import com.example.cinema.modules.booking.business.BookingService;
 import com.example.cinema.modules.identity.api.LoginResponse;
@@ -127,15 +128,16 @@ class ApplicationSmokeTest {
         assertThat(applicationContext.getBeansOfType(ShowtimeSeatController.class)).hasSize(1);
 
         UUID userId = UUID.randomUUID();
-        when(bookingRepository.findAllByUserId(userId)).thenReturn(List.of());
+        when(bookingRepository.findSummariesByUserId(userId, 1, 20))
+                .thenReturn(new BookingPage(List.of(), 1, 20, 0, 0));
         ResponseEntity<JsonNode> response = restTemplate.exchange(
                 "/api/v1/bookings", HttpMethod.GET,
                 new HttpEntity<>(bearerHeaders(userId, User.Role.CUSTOMER)), JsonNode.class);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody()).isNotNull();
-        assertThat(response.getBody().isArray()).isTrue();
-        assertThat(response.getBody().size()).isZero();
+        assertThat(response.getBody().path("data").isArray()).isTrue();
+        assertThat(response.getBody().path("data").size()).isZero();
     }
 
     @Test

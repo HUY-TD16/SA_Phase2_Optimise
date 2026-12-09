@@ -4,8 +4,8 @@ import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.locks.ReentrantLock;
 import org.springframework.cache.Cache;
 import org.springframework.cache.caffeine.CaffeineCache;
 import org.springframework.cache.support.SimpleValueWrapper;
@@ -24,6 +24,8 @@ public class TwoLevelCache implements Cache {
             Long.class
     );
 
+    private static final int LOCK_STRIPES = 64;
+
     private final String name;
     private final CaffeineCache l1Cache;
     private final StringRedisTemplate redisTemplate;
@@ -31,7 +33,8 @@ public class TwoLevelCache implements Cache {
     private final L2CacheProperties properties;
     private final RedisCircuitBreaker circuitBreaker;
     private final Duration baseTtl;
-    private final ConcurrentHashMap<Object, Object> localLocks = new ConcurrentHashMap<>();
+    private final CacheInvalidationBroadcaster invalidationBroadcaster;
+    private final ReentrantLock[] localLocks = createLocks(LOCK_STRIPES);
 
     public TwoLevelCache(
             String name,
@@ -41,6 +44,18 @@ public class TwoLevelCache implements Cache {
             L2CacheProperties properties,
             RedisCircuitBreaker circuitBreaker
     ) {
+        this(name, l1Cache, redisTemplate, codec, properties, circuitBreaker, CacheInvalidationBroadcaster.NO_OP);
+    }
+
+    public TwoLevelCache(
+            String name,
+            CaffeineCache l1Cache,
+            StringRedisTemplate redisTemplate,
+            RedisCacheCodec codec,
+            L2CacheProperties properties,
+            RedisCircuitBreaker circuitBreaker,
+            CacheInvalidationBroadcaster invalidationBroadcaster
+    ) {
         this.name = name;
         this.l1Cache = l1Cache;
         this.redisTemplate = redisTemplate;
@@ -48,6 +63,9 @@ public class TwoLevelCache implements Cache {
         this.properties = properties;
         this.circuitBreaker = circuitBreaker;
         this.baseTtl = properties.ttlFor(name);
+        this.invalidationBroadcaster = invalidationBroadcaster != null
+                ? invalidationBroadcaster
+                : CacheInvalidationBroadcaster.NO_OP;
     }
 
     @Override
@@ -106,56 +124,55 @@ public class TwoLevelCache implements Cache {
             }
         }
 
-        Object lock = localLocks.computeIfAbsent(key, ignored -> new Object());
+        ReentrantLock lock = lockFor(key);
+        lock.lock();
         try {
-            synchronized (lock) {
+            if (l1Cache != null) {
+                ValueWrapper l1Value = l1Cache.get(key);
+                if (l1Value != null) {
+                    return (T) l1Value.get();
+                }
+            }
+
+            ValueWrapper l2Value = readFromRedis(key);
+            if (l2Value != null) {
                 if (l1Cache != null) {
-                    ValueWrapper l1Value = l1Cache.get(key);
-                    if (l1Value != null) {
-                        return (T) l1Value.get();
-                    }
+                    l1Cache.put(key, l2Value.get());
                 }
+                return (T) l2Value.get();
+            }
 
-                ValueWrapper l2Value = readFromRedis(key);
-                if (l2Value != null) {
-                    if (l1Cache != null) {
-                        l1Cache.put(key, l2Value.get());
-                    }
-                    return (T) l2Value.get();
-                }
+            String lockKey = lockKey(key);
+            String lockToken = UUID.randomUUID().toString();
+            boolean distributedLockAcquired = tryAcquireDistributedLock(lockKey, lockToken);
 
-                String lockKey = lockKey(key);
-                String lockToken = UUID.randomUUID().toString();
-                boolean distributedLockAcquired = tryAcquireDistributedLock(lockKey, lockToken);
-
-                if (!distributedLockAcquired && circuitBreaker.isAvailable()) {
-                    for (int attempt = 0; attempt < properties.getStampedeWaitRetries(); attempt++) {
-                        sleepQuietly(properties.getStampedeWaitBackoffMs());
-                        ValueWrapper populated = readFromRedis(key);
-                        if (populated != null) {
-                            if (l1Cache != null) {
-                                l1Cache.put(key, populated.get());
-                            }
-                            return (T) populated.get();
+            if (!distributedLockAcquired && circuitBreaker.isAvailable()) {
+                for (int attempt = 0; attempt < properties.getStampedeWaitRetries(); attempt++) {
+                    sleepQuietly(properties.getStampedeWaitBackoffMs());
+                    ValueWrapper populated = readFromRedis(key);
+                    if (populated != null) {
+                        if (l1Cache != null) {
+                            l1Cache.put(key, populated.get());
                         }
-                    }
-                }
-
-                try {
-                    T loaded = invokeLoader(key, valueLoader);
-                    writeToRedis(key, loaded);
-                    if (l1Cache != null) {
-                        l1Cache.put(key, loaded);
-                    }
-                    return loaded;
-                } finally {
-                    if (distributedLockAcquired) {
-                        releaseDistributedLock(lockKey, lockToken);
+                        return (T) populated.get();
                     }
                 }
             }
+
+            try {
+                T loaded = invokeLoader(key, valueLoader);
+                writeToRedis(key, loaded);
+                if (l1Cache != null) {
+                    l1Cache.put(key, loaded);
+                }
+                return loaded;
+            } finally {
+                if (distributedLockAcquired) {
+                    releaseDistributedLock(lockKey, lockToken);
+                }
+            }
         } finally {
-            localLocks.remove(key, lock);
+            lock.unlock();
         }
     }
 
@@ -178,6 +195,7 @@ public class TwoLevelCache implements Cache {
         try {
             redisTemplate.delete(redisKey(key));
             circuitBreaker.recordSuccess();
+            invalidationBroadcaster.publishEvict(name, key);
         } catch (RuntimeException ex) {
             circuitBreaker.recordFailure("DEL " + name, ex);
         }
@@ -194,8 +212,27 @@ public class TwoLevelCache implements Cache {
         try {
             redisTemplate.opsForValue().increment(epochKey());
             circuitBreaker.recordSuccess();
+            invalidationBroadcaster.publishClear(name);
         } catch (RuntimeException ex) {
             circuitBreaker.recordFailure("INCR epoch " + name, ex);
+        }
+    }
+
+    /**
+     * Evicts only this node's in-process L1 entry when notified by a peer node (never re-broadcasts).
+     */
+    public void evictLocalL1(Object key) {
+        if (l1Cache != null && key != null) {
+            l1Cache.evict(key);
+        }
+    }
+
+    /**
+     * Clears only this node's in-process L1 cache when notified by a peer node (never re-broadcasts).
+     */
+    public void clearLocalL1() {
+        if (l1Cache != null) {
+            l1Cache.clear();
         }
     }
 
@@ -283,6 +320,19 @@ public class TwoLevelCache implements Cache {
     private String currentEpoch() {
         String value = redisTemplate.opsForValue().get(epochKey());
         return value != null ? value : "0";
+    }
+
+    private ReentrantLock lockFor(Object key) {
+        int index = key == null ? 0 : Math.floorMod(key.hashCode(), localLocks.length);
+        return localLocks[index];
+    }
+
+    private static ReentrantLock[] createLocks(int count) {
+        ReentrantLock[] locks = new ReentrantLock[count];
+        for (int i = 0; i < count; i++) {
+            locks[i] = new ReentrantLock();
+        }
+        return locks;
     }
 
     private static <T> T invokeLoader(Object key, Callable<T> valueLoader) {
