@@ -1,133 +1,116 @@
 # PHÂN CHIA NHIỆM VỤ PHASE 2 — TEAM 3 THÀNH VIÊN
 
 **Dự án:** Cinema Backend (`cinema-backend`)  
-**Mục tiêu:** tăng throughput, giảm p95/p99, giảm tải PostgreSQL và bảo đảm không double-booking.
+**Mục tiêu:** Tăng throughput, giảm độ trễ `p95`/`p99`, giảm tải PostgreSQL, khắc phục lỗ hổng bảo mật và đảm bảo không xảy ra double-booking.
 
 ## TỔNG QUAN PHÂN CÔNG
 
-| Thành viên | Phạm vi phụ trách |
-|---|---|
-| Thành viên 1 | Booking, concurrency, transaction và database correctness |
-| Thành viên 2 | Read path, SQL, pagination và caching |
-| Thành viên 3 | Load test, observability, runtime và deployment |
-
----
-
-## THÀNH VIÊN 1 — BOOKING, CONCURRENCY & DATABASE
-
-**Phạm vi sở hữu:** `modules/booking/**`, booking-facing contract của Theater, migration `V9`–`V11`.
-
-| Mã | Nhiệm vụ | Đầu ra bắt buộc |
+| Thành viên | Phạm vi phụ trách | Số lượng đầu việc |
 |---|---|---|
-| B1 | Tối ưu khóa đồng thời khi đặt vé | Booking dùng shared/read lock hoặc cơ chế tương đương; hủy suất dùng exclusive/write lock; booking các ghế khác nhau không bị tuần tự hóa |
-| B2 | Loại N+1 và tinh gọn Showtime Snapshot | Lấy toàn bộ ghế yêu cầu bằng một query `IN (:seatIds)`; không tải toàn bộ ghế phòng trong luồng tạo booking; không tải ghế hai lần |
-| B3 | Hoàn thiện xử lý xung đột ghế | Constraint DB là lớp bảo vệ cuối; bắt `DataIntegrityViolationException`; trả `409 SEAT_ALREADY_BOOKED`; rollback toàn bộ booking nhiều ghế |
-| B4 | Hoàn thiện hủy vé bằng soft delete | Thêm `status`, `cancelled_at`, `released_at`; chặn hủy trước giờ chiếu dưới 30 phút; cập nhật partial unique index; cho phép đặt lại ghế đã release |
-| B5 | Cài đặt Idempotency Key | Nhận header `Idempotency-Key`; lưu key và request fingerprint trong PostgreSQL; cùng key/payload trả lại kết quả cũ; khác payload trả `409` |
-| B6 | Tối ưu API lịch sử và chi tiết booking | DTO projection cho danh sách; pagination có giới hạn `size`; detail lấy booking và seats bằng số query cố định |
-
-### Kiểm thử Thành viên 1 phải làm
-
-- [ ] Hai request cùng ghế: đúng một `201`, các request còn lại `409`.
-- [ ] Hai request khác ghế cùng showtime chạy song song.
-- [ ] Booking 2–8 ghế rollback toàn bộ nếu một ghế bị trùng.
-- [ ] Booking và cancel showtime chạy đồng thời không làm sai trạng thái.
-- [ ] Cancel trước/sau mốc 30 phút.
-- [ ] Ghế đã release đặt lại được.
-- [ ] Hai request đồng thời cùng `Idempotency-Key` chỉ tạo một booking.
-- [ ] Query-count test cho create/list/detail booking.
-- [ ] Thêm `load-test/booking-write.js`.
+| Thành viên 1 | Booking Write Path, Concurrency Engine & Database Correctness | 11 (`B1.1`–`B6.1`, `T1.1`) |
+| Thành viên 2 | Read Path Optimization, Multi-level Caching & Cluster Scaling | 10 (`R1.1`–`R7.1`, `T2.1`) |
+| Thành viên 3 | Security Architecture, Observability, DevOps & Performance Testing | 9 (`S1.1`–`S7.1`, `T3.1`) |
 
 ---
 
-## THÀNH VIÊN 2 — READ PATH, SQL & CACHING
+## THÀNH VIÊN 1 — BOOKING WRITE PATH, CONCURRENCY & DATABASE CORRECTNESS
 
-**Phạm vi sở hữu:** Movie/Theater read API, repository query đọc, cache package, Redis package, migration từ `V12`.
+**Phạm vi sở hữu:** `modules/booking/**`, booking-facing contract của `modules/theater/**`, migration `V9`–`V11`.
 
-| Mã | Nhiệm vụ | Đầu ra bắt buộc |
-|---|---|---|
-| R1 | Tối ưu query Movie, Showtime và Seat Availability | Lọc `SCHEDULED` tại SQL; dùng projection/join phù hợp; endpoint seat availability không tạo truy vấn và object dư thừa |
-| R2 | Loại N+1 danh sách phòng chiếu | Gom auditorium và seats theo batch/query cố định; không gọi `findSeats()` riêng cho từng auditorium |
-| R3 | Cài đặt Caffeine L1 Cache | Cache movie detail/list, showtime theo ngày và layout ghế; cấu hình TTL, maximum size, cache key; evict khi Admin thay đổi dữ liệu |
-| R4 | Cài đặt Redis L2 Cache | Cache dữ liệu đọc dùng chung giữa các node; TTL, serialization version, TTL jitter, chống cache stampede và fallback khi Redis lỗi |
-| R5 | Tối ưu cache trạng thái ghế | PostgreSQL vẫn là source of truth; cập nhật/evict cache sau booking và cancel; không trả dữ liệu stale vượt policy |
-| R6 | Pagination, index và payload limit | Pagination cho auditorium/read API; giới hạn maximum `size`; dùng `EXPLAIN (ANALYZE, BUFFERS)` trước khi thêm partial/composite index |
+### B1 — Tối ưu khóa đồng thời & Rút ngắn ranh giới Transaction
+- **B1.1 — Hạ cấp khóa suất chiếu sang Shared Lock:** Dỡ bỏ `SELECT ... FOR UPDATE` trên bảng `showtimes` khi đặt vé, chuyển sang `LockModeType.PESSIMISTIC_READ` (`FOR SHARE`) để các giao dịch đặt ghế khác nhau chạy song song; giữ `PESSIMISTIC_WRITE` (`FOR UPDATE`) cho thao tác hủy suất chiếu.
+- **B1.2 — Thu hẹp ranh giới Transaction & Chống Deadlock:** Thay `@Transactional` bao trùm bằng `TransactionOperations`, đẩy phần validate input/auth ra ngoài DB transaction để giảm thời gian giữ kết nối HikariCP; sắp xếp `seatIds` tăng dần trước khi ghi nhằm tránh Deadlock.
 
-### Kiểm thử Thành viên 2 phải làm
+### B2 — Loại bỏ N+1 và tinh gọn Showtime Snapshot
+- **B2.1 — Gom batch kiểm tra ghế trống:** Thay vòng lặp kiểm tra từng ghế bằng 1 câu truy vấn tập hợp `WHERE seat_id IN (:seatIds)`.
+- **B2.2 — Tách `ShowtimeMetadata` gọn nhẹ:** Không tải toàn bộ 150–300 ghế của phòng chiếu trong luồng tạo/hủy booking, tránh tải lặp danh sách ghế trong cùng một transaction.
 
-- [ ] Query-count test cho movie/showtime/seat/auditorium.
-- [ ] Cache hit, miss, TTL và maximum size.
-- [ ] Cache invalidation sau create/update/delete của Admin.
-- [ ] Cache trạng thái ghế đúng sau booking và cancel.
-- [ ] Concurrent cache miss không tạo cache stampede.
-- [ ] API đọc vẫn hoạt động khi Redis mất kết nối.
-- [ ] Pagination boundary và maximum page size.
-- [ ] Lưu execution plan trước/sau cho từng index mới.
-- [ ] Thêm `load-test/read-path.js`.
+### B3 — Hoàn thiện xử lý xung đột ghế & Bắt lỗi HTTP 409
+- **B3.1 — Bắt ràng buộc Unique Index & trả chuẩn HTTP 409:** Đẩy chốt chặn chống bán trùng xuống ràng buộc `uq_active_booking_seat`; bắt `DataIntegrityViolationException` và trả chuẩn JSON `409 SEAT_ALREADY_BOOKED` (RFC 7807) thay vì lỗi 500 hoặc chuỗi 400.
+- **B3.2 — Đảm bảo rollback nguyên tử cho đơn nhiều ghế:** Kiểm chứng giao dịch đặt 2–8 ghế tự động rollback toàn bộ nếu có bất kỳ 1 ghế nào bị trùng, không phát sinh đơn lỗi dở dang.
 
----
+### B4 — Hoàn thiện logic Hủy vé bằng Soft Delete (Migration `V9`)
+- **B4.1 — Migration `V9` & Soft Delete:** Bổ sung cột `booking_code`, `status` (`CONFIRMED`/`CANCELLED`), `cancelled_at`, `released_at` và Partial Unique Index (`WHERE released_at IS NULL`); chuyển `cancelBooking` sang cập nhật trạng thái thay vì xóa cứng để giữ lịch sử giao dịch và cho phép đặt lại ghế đã hủy.
+- **B4.2 — Chặn hủy sát giờ & Chống race condition hủy kép:** Chặn hủy vé khi còn `< 30 phút` trước giờ chiếu (trả HTTP `422`); khóa `FOR UPDATE` trên dòng booking khi hủy để 2 request hủy đồng thời không giải phóng 2 lần.
 
-## THÀNH VIÊN 3 — PERFORMANCE TEST, OBSERVABILITY & RUNTIME
+### B5 — Cài đặt Tính lũy thừa (`Idempotency-Key`)
+- **B5.1 — Xử lý `Idempotency-Key` (Migration `V10`):** Tạo bảng `booking_idempotency_keys` (TTL 24h); tiếp nhận header `Idempotency-Key` kèm `SHA-256` payload hash; trùng key + payload trả lại đơn cũ, trùng key + khác payload trả `409 IDEMPOTENCY_CONFLICT`.
 
-**Phạm vi sở hữu:** `load-test/**` dùng chung, observability, `Dockerfile`, `compose.yaml`, runtime configuration và báo cáo kết quả.
+### B6 — Tối ưu Lịch sử booking, Chuẩn hóa API Admin & Đồng bộ tài liệu
+- **B6.1 — DTO Projection, API Admin, Domain Events & Docs (Migration `V11`):** Bổ sung index trong `V11`; dùng DTO Projection + `Pageable` cho lịch sử booking; chuẩn hóa response `{ data, pagination }`; thêm `/api/v1/bookings/me`, `/api/v1/admin/bookings`; phát `BookingCreatedEvent`/`BookingCancelledEvent` và đồng bộ [booking_requirements.md](../phase1/booking_requirements.md).
 
-| Mã | Nhiệm vụ | Đầu ra bắt buộc |
-|---|---|---|
-| P1 | Chuẩn hóa baseline và môi trường đo | Ghi commit, dataset, CPU/RAM, Java/PostgreSQL/k6 version, JVM flags và pool size; chạy tối thiểu 3 lần/mức tải |
-| P2 | Nâng cấp k6 thành Open Model | Dùng `constant-arrival-rate`; tìm saturation point; tách technical error, business conflict và dropped iterations |
-| P3 | Bổ sung workload thực tế | Mixed workload; booking 4–8 ghế; contention lặp; user có lịch sử lớn; spike test và soak test |
-| P4 | Cài đặt observability | Prometheus/Micrometer cho HTTP, JVM/GC và Hikari; PostgreSQL `pg_stat_statements`/lock wait; MDC requestId; dashboard giám sát |
-| P5 | Tuning JVM, Hikari và JDBC | A/B test pool size, Virtual Threads, JDBC batching, heap/container limit và GZIP threshold; chỉ giữ cấu hình có số liệu tốt hơn |
-| P6 | Scale-out và tối ưu deployment | Docker layer cache; resource limit/healthcheck; Nginx với 2–3 API replica; so sánh 1 node và nhiều node |
-
-### Kiểm thử và bằng chứng Thành viên 3 phải làm
-
-- [ ] Baseline 10/25/50 VU, tối thiểu ba lần mỗi mức.
-- [ ] Arrival-rate test tăng dần tới điểm bão hòa.
-- [ ] Contention test có nhiều vòng, luôn giữ invariant một ghế/một booking hiệu lực.
-- [ ] Spike test và soak test.
-- [ ] Thu CPU/RSS của API, PostgreSQL và k6.
-- [ ] Thu p50/p95/p99, throughput, error rate và dropped iterations.
-- [ ] Thu GC pause, allocation, Hikari pending/acquire time và DB lock wait.
-- [ ] So sánh từng cấu hình tuning bằng A/B test.
-- [ ] So sánh 1 API node với 2–3 API node.
-- [ ] Tổng hợp bảng before/after cuối kỳ.
+### T1 — Kiểm thử & Nghiệm thu Write Path
+- **T1.1 — Kiểm thử tổng hợp & Đo tải đặt vé giờ cao điểm:** Viết unit, integration, concurrency và query-count tests cho Booking; chạy đo đối chứng Write Path (`K2`, `K3`, `K4`, `K5`, `K6`).
 
 ---
 
-## NHIỆM VỤ STRETCH — CHỈ LÀM KHI HOÀN THÀNH TOÀN BỘ CORE
+## THÀNH VIÊN 2 — READ PATH OPTIMIZATION, MULTI-LEVEL CACHING & CLUSTER SCALING
 
-| Thành viên | Nhiệm vụ stretch |
-|---|---|
-| Thành viên 1 | Keyset pagination cho lịch sử booking; tối ưu batch insert bằng `reWriteBatchedInserts` nếu benchmark chứng minh có lợi |
-| Thành viên 2 | Atomic Seat Hold bằng Redis Lua script; Rate Limiting cho `/auth/login` và `/auth/register` |
-| Thành viên 3 | Redis Streams chỉ cho email/audit/background task; CI performance regression smoke test |
+**Phạm vi sở hữu:** Movie/Theater read API, repository query đọc, `cache/**`, `redis/**`, `cluster/**`, migration từ `V12`.
 
-Không chuyển `POST /bookings` sang xử lý bất đồng bộ trong scope core.
+### R1 — Tối ưu query Movie, Showtime & Sơ đồ ghế trống
+- **R1.1 — Đẩy lọc xuống SQL & Giảm cấp phát Heap:** Đẩy điều kiện `status = 'SCHEDULED'` từ Java Stream xuống mệnh đề `WHERE` SQL; dùng projection + `readOnly` transaction và tinh gọn cấp phát object tạm tại `GET /api/v1/showtimes/{id}/seats`.
+
+### R2 — Loại bỏ N+1, Phân trang phòng chiếu & Partial Index
+- **R2.1 — Xử lý N+1 & Phân trang Admin Auditoriums:** Gom batch query cho danh sách phòng chiếu và ghế (`IN (:auditoriumIds)`); bổ sung `Pageable` + response envelope gọn cho `GET /api/v1/admin/auditoriums`.
+- **R2.2 — Partial Index (Migration `V12`):** Tạo Partial Index cho `movies` (`WHERE deleted_at IS NULL`) và `showtimes` (`WHERE status = 'SCHEDULED'`); đối chiếu bằng `EXPLAIN (ANALYZE, BUFFERS)`.
+
+### R3 — Cài đặt Bộ nhớ đệm L1 (In-Process Caffeine Cache)
+- **R3.1 — Tích hợp Caffeine Cache & Invalidation:** Lưu đệm danh mục phim, chi tiết phim, lịch chiếu và layout ghế vật lý kèm TTL, `maximumSize`, chống stampede và `@CacheEvict` khi Admin thay đổi dữ liệu.
+
+### R4 — Cài đặt Bộ nhớ đệm L2 (Distributed Redis Cache)
+- **R4.1 — Lưu đệm phân tán trên Redis & Fallback:** Cấu hình Spring Data Redis (`redis:7-alpine`) lưu lịch chiếu theo ngày và trạng thái ghế đã đặt kèm TTL jitter, chống stampede và circuit breaker fallback về DB khi Redis gặp sự cố.
+- **R4.2 — Đồng bộ Cache ghế theo Domain Event:** Lắng nghe `BookingCreatedEvent` và `BookingCancelledEvent` (từ Thành viên 1) để cập nhật trạng thái ghế trên Redis tức thì.
+
+### R5 — Tích hợp Giữ ghế tạm thời (Atomic Seat Hold)
+- **R5.1 — Cơ chế giữ ghế 5 phút trên Redis:** Cài đặt giữ ghế tạm thời bằng lệnh nguyên tử (`SETNX` / Lua script) kèm TTL 5 phút, tự động giải phóng khi hết hạn và đồng bộ với vòng đời đặt/hủy vé.
+
+### R6 — Tích hợp Hàng đợi Bất đồng bộ (Redis Streams / Queue)
+- **R6.1 — Redis Streams Producer/Consumer & Async Booking:** Thiết lập Redis Streams (producer, consumer, DLQ) xử lý tác vụ nền và luồng tiếp nhận đặt vé bất đồng bộ (`AsyncBookingController`) để hấp thụ tải đột biến.
+
+### R7 — Scale-out Cụm Đa Server sau Nginx Load Balancer
+- **R7.1 — Đồng bộ đa node, Nginx Load Balancer & Pre-serialized Payload:** Đồng bộ vô hiệu hóa cache giữa các node qua Redis Pub/Sub (`cluster/**`), cấu hình Nginx phía trước cụm 2–3 container API stateless và dùng `SeatMapPayloadCache` nén sẵn payload sơ đồ ghế.
+
+### T2 — Kiểm thử & Nghiệm thu Read Path
+- **T2.1 — Kiểm thử tự động `CacheIT` & Đo tải Read Path:** Viết `CacheIT`, integration test cho Redis/Cluster/Streams và kịch bản kiểm thử tải `load-test/read-path.js`.
 
 ---
 
-## QUY TẮC LÀM SONG SONG, KHÔNG CHỜ NHAU
+## THÀNH VIÊN 3 — SECURITY ARCHITECTURE, OBSERVABILITY, DEVOPS & PERFORMANCE TESTING
 
-1. Thành viên 1 dùng migration `V9`–`V11`; Thành viên 2 dùng từ `V12` trở đi; Thành viên 3 không tạo migration nghiệp vụ.
-2. Thành viên 1 không sửa cache/read controller; Thành viên 2 không sửa transaction ghi booking; Thành viên 3 không sửa business logic.
-3. Thành viên 1 thêm `booking-write.js`; Thành viên 2 thêm `read-path.js`; Thành viên 3 sở hữu `load-test/lib/common.js` và runner dùng chung.
-4. Mọi thay đổi tối ưu có feature flag để merge và benchmark độc lập.
-5. Không đổi public API contract trong lúc ba nhánh đang làm song song.
-6. `pom.xml`, `application.yml` và `compose.yaml` do Thành viên 3 resolve khi merge; Thành viên 1/2 ghi rõ dependency/config cần thêm trong PR.
-7. Mỗi thành viên tự viết unit/integration/load test cho phạm vi của mình, không chờ kịch bản tổng hợp.
+**Phạm vi sở hữu:** `config/**` (Security/Observability/Runtime), `load_test_v2/**`, `Dockerfile`, `compose.yaml`, `infra/**` và báo cáo đối chứng tổng hợp.
 
+### S1 — Rate Limiting chống tấn công DoS Auth
+- **S1.1 — Giới hạn tần suất đăng nhập/đăng ký:** Tích hợp Bucket4j + Redis trên `/api/v1/auth/login` và `/api/v1/auth/register` (trả HTTP `429` kèm `Retry-After`) nhằm chặn khai thác BCrypt làm cạn CPU.
+
+### S2 — Cơ chế Thu hồi Token (JWT Logout & Blacklist)
+- **S2.1 — Logout & Redis JWT Blacklist:** Bổ sung `POST /api/v1/auth/logout`, lưu `jti` vào Redis Blacklist theo TTL còn lại của token và chặn token đã thu hồi tại filter bảo mật.
+
+### S3 — Chuẩn hóa Mật khẩu NIST, An toàn Secret, CORS & Security Headers
+- **S3.1 — Gia cố mật khẩu, secret & HTTP headers:** Nâng giới hạn độ dài mật khẩu theo chuẩn NIST SP 800-63B trong `AccountPolicy.java`; bỏ hardcode JWT secret ở `application-local.yml`; cấu hình CORS tập trung và bổ sung HTTP Security Headers (`CSP`, `X-Frame-Options`, `HSTS`, `nosniff`).
+
+### S4 — Kích hoạt Java 21 Virtual Threads & Tinh chỉnh Pool/JVM
+- **S4.1 — Runtime Tuning (Virtual Threads, HikariCP, Batching, GZIP):** Bật Java 21 Virtual Threads (`spring.threads.virtual.enabled=true`), tinh chỉnh HikariCP, Hibernate JDBC batching và nén Tomcat GZIP.
+- **S4.2 — Tối ưu Dockerfile & Cờ JVM Container:** Phân tầng `Dockerfile` để cache Maven dependencies và cấu hình cờ JVM tối ưu container (`UseContainerSupport`, `MaxRAMPercentage`, `G1GC`, `ExitOnOutOfMemoryError`).
+
+### S5 — Xây dựng Hệ thống Giám sát Đo lường (Observability)
+- **S5.1 — Prometheus Metrics, Grafana & Tracing Log:** Xuất `/actuator/prometheus` (HTTP, HikariCP, Hibernate, JVM GC), thiết lập dashboard Grafana, `RequestIdFilter` (MDC) và `SlowRequestLoggingFilter`.
+
+### S6 — Nâng cấp Kịch bản Đo kiểm tải k6 thành Open Model & Đồng bộ Cleanup
+- **S6.1 — Bộ đo `load_test_v2` Open Model & Cleanup tương thích Soft Delete:** Nâng cấp bộ đo theo Open Model (`arrival-rate`), xây dựng kịch bản `K1`–`K6`, khảo sát đỉnh trần 5 bậc, `verify-invariants.sql` và cơ chế reset/dọn dữ liệu tương thích Soft Delete.
+
+### S7 — Bổ sung Smoke Test & Khắc phục khoảng trống ArchUnit
+- **S7.1 — Kích hoạt Smoke Test & Siết chặt ArchUnit:** Bật lại module Booking trong `ApplicationSmokeTest`, bổ sung luật kiểm tra ranh giới module trong `ArchitectureTest` và kiểm thử tích hợp tranh chấp/hủy vé trên PostgreSQL thật.
+
+### T3 — Đo đối chứng & Báo cáo Nghiệm thu
+- **T3.1 — Đo đối chứng A/B Toàn hệ thống & Tổng hợp Báo cáo:** Chạy A/B tuning (`run-t31-kaggle.py`), đo kiểm tổng hợp toàn hệ thống và lập bảng đối chứng Before/After cho cả 3 thành viên.
 
 ---
 
-## DEFINITION OF DONE CHUNG
+## QUY TẮC PHỐI HỢP GIỮA CÁC NHÁNH
 
-- [ ] Ba phần có thể bật/tắt và chạy độc lập.
-- [ ] Unit, integration, concurrency, E2E và ArchUnit pass.
-- [ ] Flyway chạy được từ database rỗng và nâng cấp được từ Phase 1.
-- [ ] Không double-booking, không partial booking và không mất lịch sử cancel.
-- [ ] Không còn N+1 tại các endpoint trong phạm vi tối ưu.
-- [ ] Cache/Redis có invalidation và failure fallback.
-- [ ] Baseline và optimized dùng cùng dataset, tài nguyên và thời lượng.
-- [ ] Báo cáo đủ throughput, p50, p95, p99, error, CPU, RAM, GC, connection pool và DB lock.
-- [ ] Mỗi kết luận hiệu năng có số liệu trước/sau đi kèm.
+1. Thành viên 1 sở hữu migration `V9`–`V11`; Thành viên 2 dùng từ `V12` trở đi; Thành viên 3 không tạo migration nghiệp vụ.
+2. Thành viên 1 không sửa tầng cache/read controller; Thành viên 2 không sửa transaction ghi booking; Thành viên 3 không can thiệp logic nghiệp vụ lõi.
+3. Giao tiếp liên module giữa Booking và Cache thực hiện qua Spring Event (`BookingCreatedEvent`, `BookingCancelledEvent`).
+4. Các tối ưu đều có feature flag trong `application.yml` để bật/tắt và benchmark độc lập.
+5. `pom.xml`, `application.yml` và `compose.yaml` do Thành viên 3 thống nhất khi merge lên `main`.
