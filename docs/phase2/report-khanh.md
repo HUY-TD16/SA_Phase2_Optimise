@@ -25,6 +25,8 @@ JWT truyền thống hoạt động theo mô hình stateless: server chỉ kiể
 - Áp dụng cơ chế **Fail-closed**: khi Redis gặp sự cố, trả **HTTP 503 Service Unavailable** cho luồng xác thực thay vì mở toang lớp bảo vệ.
 - **Lý do:** Loại bỏ lưu lượng tấn công ở chi phí cực thấp trước khi phát sinh phép tính băm mật khẩu hay truy vấn DB.
 
+![Lớp bảo vệ biên Rate Limiting Bucket4j + Redis và JWT Blacklist](images/khanh_fig1_security_flow.png)
+
 #### b. Thu hồi JWT tức thì bằng Redis Blacklist (`jti`)
 - Gắn mã định danh duy nhất `jti` (JWT ID) vào mỗi token phát hành và bổ sung endpoint `POST /api/v1/auth/logout`.
 - Khi người dùng đăng xuất, hệ thống trích xuất `jti` và lưu vào **Redis Blacklist** với TTL bằng đúng thời gian sống còn lại của token; khi token hết hạn tự nhiên, Redis tự động giải phóng bộ nhớ.
@@ -37,6 +39,8 @@ JWT truyền thống hoạt động theo mô hình stateless: server chỉ kiể
 - Cấu hình CORS tập trung và kích hoạt đầy đủ HTTP Security Headers (`CSP`, `HSTS`, `X-Frame-Options`, `X-Content-Type-Options: nosniff`).
 
 ### 3. Kết quả đạt được
+
+![Biểu đồ hiệu quả chống tấn công BCrypt DoS trên kịch bản K5 — Nhóm A](images/khanh_fig2_dos_protection.png)
 
 | Chỉ số đo lường (K5 — Security Audit & DoS) | Baseline (`21eec61ddf`) | Final (`5650dd8193`) | Cải thiện | Đánh giá |
 |---|---:|---:|---|---|
@@ -111,6 +115,8 @@ Khi chạy trong Docker Container (giới hạn 1.024 MiB RAM, 2 vCPU) mà khôn
 
 ### 3. Kết quả đạt được
 
+![Biểu đồ hiệu quả tối ưu Runtime, GZIP và tài nguyên JVM Container — Nhóm B & C](images/khanh_fig3_jvm_gzip.png)
+
 | Chỉ số đo lường (`S4.2`) | Baseline (`21eec61ddf`) | Final (`5650dd8193`) | Cải thiện | Đánh giá |
 |---|---:|---:|---|---|
 | Bộ nhớ RAM RSS đỉnh của Java API dưới tải nặng (K6) | 1.100,9 MiB | 747,5 MiB | -32,1% (giảm 353,4 MiB) | Đạt Target (≤ 950,0 MiB) |
@@ -146,6 +152,8 @@ Bộ kiểm thử cũ dùng Closed Model (VU chờ phản hồi xong mới gửi
 - Bật lại module Booking trong `ApplicationSmokeTest` và bổ sung luật `ArchitectureTest` cấm truy cập vào implementation nội bộ giữa các module.
 
 ### 3. Kết quả đạt được
+
+![Biểu đồ kết quả đo đối chứng độ trễ đuôi p99 và đỉnh trần — Nhóm D](images/khanh_fig4_tail_latency.png)
 
 | Chỉ số đo lường (`S5.1`, `S6.1`, `S7.1`, `T3.1`) | Baseline (`21eec61ddf`) | Final (`5650dd8193`) | Cải thiện | Đánh giá |
 |---|---:|---:|---|---|

@@ -32,6 +32,8 @@ Bảng `movies` và `showtimes` thiếu Partial Index khớp với điều kiệ
 
 ### 3. Kết quả đạt được
 
+![Biểu đồ hiệu quả tối ưu truy vấn SQL và phòng chiếu Admin — Nhóm A](images/khue_fig1_sql_admin.png)
+
 | Chỉ số đo lường (`R1.1`, `R2.1`, `R2.2`) | Baseline (`21eec61ddf`) | Final (`5650dd8193`) | Cải thiện | Đánh giá |
 |---|---:|---:|---|---|
 | Độ trễ lấy 30 phòng chiếu Admin (K4 Admin p95) | 2.514,07 ms | 1,84 ms | -99,9% (nhanh 1.366,34x) | Đạt Target (≤ 20,00 ms) |
@@ -64,6 +66,8 @@ Bảng `movies` và `showtimes` thiếu Partial Index khớp với điều kiệ
 - **L2 Cache (Redis 7 — phân tán):** Lưu lịch chiếu theo ngày và trạng thái ghế đã đặt dùng chung giữa mọi node; tích hợp **Circuit Breaker** tự động fallback về PostgreSQL nếu Redis gặp sự cố.
 - **Lý do:** Tận dụng tốc độ RAM cục bộ ở L1, chia sẻ trạng thái nhất quán ở L2 và vẫn duy trì khả năng phục vụ đọc khi Redis gián đoạn.
 
+![Kiến trúc bộ nhớ đệm 2 tầng L1 Caffeine + L2 Redis và đồng bộ đa node](images/khue_fig2_cache_arch.png)
+
 #### b. Chống Cache Stampede, tránh Thread Pinning và đồng bộ đa node
 - Kết hợp **TTL Jitter** (phân tán thời điểm hết hạn) và **Distributed Lock (`SET NX`)** trên Redis để chỉ 1 request nạp lại cache khi miss; loại bỏ `synchronized` quanh thao tác I/O Redis để tránh Virtual Thread Pinning.
 - Dùng **Redis Pub/Sub** phát tín hiệu vô hiệu hóa L1 Cache đồng thời trên tất cả API node, đồng thời lắng nghe `BookingCreatedEvent` / `BookingCancelledEvent` từ module Booking để cập nhật trạng thái ghế tức thì mà không gọi chéo module.
@@ -77,6 +81,8 @@ Bảng `movies` và `showtimes` thiếu Partial Index khớp với điều kiệ
 - Thiết lập **Redis Streams** (producer, consumer, DLQ) và luồng `AsyncBookingController` nhằm hấp thụ tải đột biến và bảo vệ PostgreSQL khỏi quá tải I/O.
 
 ### 3. Kết quả đạt được
+
+![Biểu đồ tác động của Cache L1/L2 và mở rộng cụm API — Nhóm B & C](images/khue_fig3_cache_scale.png)
 
 | Chỉ số đo lường (`R3.1`, `R4.1`, `R4.2`, `R5.1`, `R6.1`) | Baseline (`21eec61ddf`) | Final (`5650dd8193`) | Cải thiện | Đánh giá |
 |---|---:|---:|---|---|
