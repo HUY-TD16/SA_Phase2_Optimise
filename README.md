@@ -17,7 +17,21 @@ REST API quản lý rạp chiếu phim (đăng ký/đăng nhập, quản lý phi
 
 ---
 
-## 2. Chức năng chính và phân quyền
+## 2. Công nghệ sử dụng
+
+| Nhóm | Công nghệ / Thư viện | Vai trò trong hệ thống |
+|---|---|---|
+| Ngôn ngữ & Framework | Java 21 (Virtual Threads), Spring Boot 3.5, Spring Data JPA / Hibernate | Xây dựng REST API Modular Monolith, xử lý đồng thời cao và JDBC Batching |
+| Cơ sở dữ liệu & Migration | PostgreSQL 16/17, HikariCP, Flyway (`V1`–`V12`) | Lưu trữ ACID, khóa `FOR SHARE`/`FOR UPDATE`, Partial Unique Index, quản lý schema |
+| Bộ nhớ đệm & Hàng đợi | Caffeine (L1), Redis 7 (L2, Pub/Sub, Streams, Lua/SETNX) | Giảm tải đọc DB, giữ ghế tạm 5 phút, đặt vé bất đồng bộ và đồng bộ cache đa node |
+| Bảo mật & Xác thực | Spring Security, JWT (`jti` Blacklist), PBKDF2 / BCrypt, Bucket4j | Xác thực stateless có thu hồi tức thì, mật khẩu NIST 128 ký tự, Rate Limiting `429` |
+| Hạ tầng & Cân bằng tải | Docker, Docker Compose, Nginx (`least_conn`, GZIP) | Đóng gói container tối ưu JVM/cgroups và cân bằng tải cụm API stateless |
+| Giám sát & Tài liệu API | Spring Actuator, Micrometer, Prometheus, Grafana, OpenAPI / Swagger UI | Xuất metrics HTTP/HikariCP/JDBC/GC, log tracing MDC `requestId` và tài liệu API |
+| Kiểm thử & Đo tải | JUnit 5, Testcontainers, ArchUnit, k6 Open Model (`load_test_v2`) | Kiểm thử đơn vị/tích hợp trên DB thật, kiểm soát kiến trúc và đo tải đối chứng |
+
+---
+
+## 3. Chức năng chính và phân quyền
 
 | Module | Chức năng chính |
 |---|---|
@@ -33,7 +47,7 @@ Phân quyền:
 
 ---
 
-## 3. Kiến trúc và cấu trúc thư mục (Phase 2)
+## 4. Kiến trúc và cấu trúc thư mục (Phase 2)
 
 Hệ thống giữ kiến trúc Modular Monolith 3 tầng (`api -> business -> data`) cho từng module, siết chặt luật phụ thuộc bằng `ArchitectureTest` (ArchUnit). Giao tiếp giữa `booking` và tầng `cache`/`redis` tách rời thông qua Spring Domain Events (`BookingCreatedEvent`, `BookingCancelledEvent`).
 
@@ -94,7 +108,7 @@ docs/
 
 ---
 
-## 4. Vấn đề ở Phase 1, hướng giải quyết và kết quả đối chứng
+## 5. Vấn đề ở Phase 1, hướng giải quyết và kết quả đối chứng
 
 ### Tóm tắt vấn đề và giải pháp
 
@@ -102,9 +116,11 @@ docs/
 |---|---|---|
 | Khóa `FOR UPDATE` trên `showtimes` và `@Transactional` bao trùm | Khách đặt ghế khác nhau cùng suất vẫn phải xếp hàng tuần tự (`3,88 đơn/s`, `p95 = 52,6 giây`) | Đổi sang `FOR SHARE` cho đặt vé, giữ `FOR UPDATE` cho hủy suất; thu hẹp transaction bằng `TransactionOperations`; sắp xếp `seatIds` chống Deadlock |
 | N+1 truy vấn ở Booking, lịch sử đơn và Admin phòng chiếu; nạp thừa 150-300 ghế | Lịch sử 2.000 đơn tốn 2.001 SQL (`p95 = 53,5 giây`, 190 KB JSON); 30 phòng Admin mất `2,51 giây` | Batch `IN (:seatIds)`, tách `ShowtimeMetadata` nhẹ, DTO Projection + `Pageable` (`V11`), batch + phân trang Admin, Partial Index (`V12`) |
-| Không có tầng Cache | 100% lưu lượng đọc phim, lịch chiếu và sơ đồ ghế đánh thẳng xuống PostgreSQL (`DB CPU = 19,70%`) | Tích hợp Caffeine L1 + Redis L2 (kèm fallback DB), `SeatMapPayloadCache`, đồng bộ qua Domain Events và Redis Pub/Sub |
+| Không có tầng Cache; lặp tuần tự hóa JSON/GZIP; đơn node API (SPOF) | 100% lưu lượng đọc đánh thẳng xuống PostgreSQL (`DB CPU = 19,70%`), giới hạn CPU 1 node | Caffeine L1 + Redis L2 (fallback DB), `SeatMapPayloadCache` (Pre-Gzip theo Version), Domain Events + Redis Pub/Sub, cụm stateless sau Nginx (`least_conn`) |
 | Tranh chấp ghế trả lỗi `400/500`, hủy vé xóa cứng, thiếu `Idempotency-Key` | Mất lịch sử giao dịch, hủy sát giờ vẫn lọt, lỗi mạng dễ tạo đơn trùng hoặc báo lỗi sai | Bắt `uq_active_booking_seat` trả `409 SEAT_ALREADY_BOOKED`; Soft Delete (`V9`), chặn hủy `< 30 phút` (`422`) + khóa hủy kép; `Idempotency-Key` ACID (`V10`) |
-| Không Rate Limit, JWT không thu hồi được, mật khẩu tối đa 16 ký tự | Tấn công BCrypt đẩy API CPU lên `63,68%`, độ trễ khách thật `11,4 giây`; token lộ không hủy được | Bucket4j + Redis Rate Limit (`429`), `POST /auth/logout` lưu `jti` vào Redis Blacklist (`401`), chuẩn NIST 128 ký tự, CORS + Security Headers |
+| Không Rate Limit, JWT không thu hồi được, mật khẩu tối đa 16 ký tự, hardcode secret | Tấn công BCrypt đẩy API CPU lên `63,68%`, độ trễ khách thật `11,4 giây`; token lộ không hủy được | Bucket4j + Redis Rate Limit (`429`, Fail-closed), `POST /auth/logout` lưu `jti` vào Redis Blacklist (`401`), PBKDF2 chuẩn NIST 128 ký tự, Fail-fast JWT Secret, CORS + Security Headers |
+| HikariCP mặc định 10 kết nối, chưa bật Virtual Threads/Batch/GZIP, JVM không theo cgroups | Cạn connection pool (`816` HikariCP timeout ở B6), RSS Java phình `1.100,9 – 1.665,8 MiB` dễ OOMKilled | Java 21 Virtual Threads, HikariCP 50 (timeout 3s), JDBC Batch 25, GZIP, cờ JVM Container (`MaxRAMPercentage=75`, G1GC + Periodic GC 15s, `MALLOC_ARENA_MAX=2`) |
+| Thiếu Observability, k6 Closed Model (Coordinated Omission), hở kiểm thử ArchUnit/Smoke | Không truy vết được điểm nghẽn; Closed Model che giấu điểm bão hòa; tắt Booking trong Smoke Test | Micrometer + `/actuator/prometheus` + Grafana + MDC `requestId`; bộ đo `load_test_v2` Open Model + Step-Plateau (`K1`–`K6`); bật lại Smoke Test & siết `ArchitectureTest` |
 
 ### Bảng kết quả đo đối chứng Phase 1 (Before) vs Phase 2 (After)
 
@@ -113,22 +129,26 @@ docs/
 | Kịch bản / Hạng mục | Phase 1 (Before) | Phase 2 (After) | Mức cải thiện |
 |---|---:|---:|---|
 | Đọc phim & sơ đồ ghế (`K1` - RPS / Đỉnh trần SLA) | 835,77 / 947,23 req/s | 1.119,23 / 1.698,10 req/s | Tăng 1,79 lần đỉnh trần |
-| Tải DB khi đọc (`K1` - DB Rows/req / DB CPU) | 751,96 rows / 19,70% | 0,03 rows / 0,02% | Giảm 99,9% tải DB |
+| Tải DB & Cache Hit khi đọc (`K1` - DB Rows / DB CPU / L1-L2 Hit) | 751,96 rows / 19,70% / 0% | 0,03 rows / 0,02% / 99,81%-99,32% | Giảm 99,9% tải DB |
+| Hiệu suất phần cứng tầng đọc (`K1` req/CPU-s) | 472,51 req/CPU-s | 1.308,13 req/CPU-s | Tăng 2,77 lần |
 | Đặt vé song song (`K2` - Đơn thành công / Booking p95) | 3,88 đơn/s / 52.687 ms | 50,02 đơn/s / 18,87 ms | Tăng 12,89 lần / nhanh 2.792 lần |
 | Đỉnh vật lý đặt vé song song (`K2` Peak) | 8,42 đơn/s | 140,90 đơn/s | Tăng 16,73 lần |
 | Tranh chấp ghế (`K3` - Chuẩn `409` / Booking p95) | 0/975 / 174,90 ms | 1.950/1.950 / 47,43 ms | 100% đúng chuẩn / nhanh 3,69 lần |
 | Lịch sử 2.000 đơn (`K4` - p95 / JSON / DB Rows) | 53.564 ms / 190 KB / 14.900 | 3,95 ms / 7,2 KB / 17,77 | Nhanh 13.561 lần / giảm 96,2% payload |
-| 30 phòng chiếu Admin (`K4` - p95) | 2.514,07 ms | 1,84 ms | Nhanh 1.366 lần |
+| 30 phòng chiếu Admin (`K4` - p95 / Payload) | 2.514,07 ms / 888,6 KB | 1,84 ms / 5,9 KB | Nhanh 1.366 lần / giảm 99,3% payload |
 | Hủy vé Soft Delete, chặn `< 30p`, hủy kép, `Idempotency-Key` | 0% | 100% | Đạt tuyệt đối |
 | Chống BCrypt DoS (`K5` - Chặn `429` / Độ trễ khách thật p95) | 0% / 11.422 ms | 99,40% / 10,88 ms | Nhanh 1.050 lần, API CPU giảm 90,2% |
 | Thu hồi JWT khi Logout & mật khẩu NIST 128 ký tự (`K5`) | 0% / 0% | 100% / 100% | Đạt tuyệt đối |
+| Tài nguyên JVM & Pool (`K6` - RSS đỉnh / HikariCP Timeout / GZIP) | 1.100,9 MiB / 816 (B6) / 530 KB | 747,5 MiB / 0 / 177 KB | Giảm 32,1% RAM, 0 timeout, giảm 66,6% payload |
 | Tải hỗn hợp giờ cao điểm (`K6` - Tổng RPS / Đơn `201/s`) | 27,93 / 4,17 | 238,93 / 35,80 (40,43*) | Tăng 8,55 lần RPS / 8,59 lần chốt đơn |
+| Độ trễ đuôi hỗn hợp (`K6` - Read p99 / Book p99) | 20.721 ms / 17.198 ms | 1.647 ms / 595 ms | Nhanh 12,58 lần / 28,92 lần |
+| Kiểm thử tự động ArchUnit, Smoke & Observability (`S7.1`) | Chưa bật đủ | 36/36 pass (100%) | Đạt tuyệt đối, 0% lỗi trên ma trận A/B |
 
 *\* `40,43 đơn/s` ghi nhận ở mốc `f631f00e5a` (xem chi tiết tại [docs/phase2/result.md](docs/phase2/result.md)).*
 
 ---
 
-## 5. Hướng dẫn chạy
+## 6. Hướng dẫn chạy
 
 ### Yêu cầu
 - JDK 21
@@ -175,7 +195,7 @@ $env:JWT_SECRET = '<chuỗi ngẫu nhiên ít nhất 32 byte>'
 
 ---
 
-## 6. Danh sách API chính
+## 7. Danh sách API chính
 
 | Module | Method | Endpoint | Quyền | Chức năng |
 |---|---|---|---|---|
@@ -202,7 +222,7 @@ $env:JWT_SECRET = '<chuỗi ngẫu nhiên ít nhất 32 byte>'
 
 ---
 
-## 7. Tài liệu dự án
+## 8. Tài liệu dự án
 
 ### Phase 2 (Tối ưu hiệu năng, bảo mật và đối chứng)
 - Mục lục Phase 2: [docs/phase2/README.md](docs/phase2/README.md)
@@ -214,7 +234,10 @@ $env:JWT_SECRET = '<chuỗi ngẫu nhiên ít nhất 32 byte>'
   - [docs/phase2/performance/TV1-Booking/result.md](docs/phase2/performance/TV1-Booking/result.md)
   - [docs/phase2/performance/TV2-SQL & CACHING/result.md](docs/phase2/performance/TV2-SQL%20%26%20CACHING/result.md)
   - [docs/phase2/performance/TV3-Security/result.md](docs/phase2/performance/TV3-Security/result.md)
-- Báo cáo chi tiết Thành viên 1: [docs/phase2/report-huy.md](docs/phase2/report-huy.md)
+- Báo cáo chi tiết từng thành viên:
+  - Thành viên 1 (Booking & Lock): [docs/phase2/report-huy.md](docs/phase2/report-huy.md)
+  - Thành viên 2 (Read Path & Caching): [docs/phase2/report-khue.md](docs/phase2/report-khue.md)
+  - Thành viên 3 (Security, Runtime & QA): [docs/phase2/report-khanh.md](docs/phase2/report-khanh.md)
 
 ### Phase 1 (Đặc tả nền tảng)
 - Đặc tả hệ thống: [docs/phase1/SPEC.md](docs/phase1/SPEC.md)
