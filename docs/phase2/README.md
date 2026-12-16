@@ -4,6 +4,7 @@ Thư mục này lưu toàn bộ tài liệu phân tích hiện trạng Phase 1, 
 
 ## Cấu trúc thư mục
 
+- [analysis/architecture-evolution.md](analysis/architecture-evolution.md): Sơ đồ kiến trúc trước (Phase 1) và sau khi hoàn thành (Phase 2) cùng bảng so sánh thay đổi theo từng tầng.
 - [analysis/phase1-weaknesses-and-proposals.md](analysis/phase1-weaknesses-and-proposals.md): Tổng hợp các điểm nghẽn truy vấn, khóa đồng thời, lỗ hổng bảo mật, thiếu sót nghiệp vụ/kiểm thử từ Phase 1 và đề xuất hướng xử lý cho Phase 2.
 - [task.md](task.md): Phân chia 30 đầu việc chi tiết cho 3 thành viên (`B1.1` - `T1.1`, `R1.1` - `T2.1`, `S1.1` - `T3.1`) cùng nguyên tắc phối hợp nhánh.
 - [result.md](result.md): Bảng tổng hợp toàn bộ kết quả đo đối chứng Before (`21eec61ddf`) vs After (`5650dd8193` / `f631f00e5a`) trên 6 kịch bản `K1` - `K6`, tài nguyên 4-vCPU và các phụ lục khảo sát đỉnh trần, A/B tuning.
