@@ -12,10 +12,10 @@ Phase 1 triển khai theo mô hình Modular Monolith 3 tầng (`api -> business 
 flowchart TB
     Client["Client / k6 Load Generator"]
 
-    subgraph App["Spring Boot Single Node (Tomcat Thread Pool, HikariCP = 10)"]
+    subgraph App["Spring Boot Single Node (Platform Threads, HikariCP = 10)"]
         Sec["Security Filter Chain (Stateless JWT, không Rate Limit, không Blacklist)"]
 
-        subgraph Modules["Modular Monolith (api -> business -> data)"]
+        subgraph Modules["Modular Monolith 3 tầng (api -> business -> data)"]
             ID["identity (Auth, BCrypt cost=10)"]
             MV["movie (Read/Admin)"]
             TH["theater (Auditorium, Showtime, Seat)"]
@@ -26,16 +26,13 @@ flowchart TB
     PG["PostgreSQL 16 (Single Instance)\n- Khóa FOR UPDATE trên showtimes\n- Unique tĩnh trên booking_seats\n- Xóa cứng khi hủy vé\n- N+1 query tại Booking, History, Admin"]
 
     Client -->|"HTTP trực tiếp"| Sec
-    Sec --> ID
-    Sec --> MV
-    Sec --> TH
-    Sec --> BK
+    Sec --> Modules
 
     BK -->|"Gọi trực tiếp & nạp đủ 150-300 ghế"| TH
     ID --> PG
-    MV -->|"100% query đọc xuống DB"| PG
-    TH -->|"100% query đọc xuống DB"| PG
-    BK -->|"Long @Transactional + FOR UPDATE"| PG
+    MV -->|"100% Read SQL"| PG
+    TH -->|"N+1 / Full Snapshot"| PG
+    BK -->|"FOR UPDATE + N+1"| PG
 ```
 
 ### Giới hạn chính của kiến trúc Phase 1
@@ -62,7 +59,7 @@ flowchart TB
             Jwt["JWT Blacklist Filter + CORS + Security Headers + NIST 128"]
         end
 
-        subgraph Modules["Modular Monolith 3-Tier (modules/**)"]
+        subgraph Modules["Modular Monolith 3 tầng (modules/**)"]
             ID["identity (Auth + POST /logout)"]
             MV["movie (Read + @CacheEvict)"]
             TH["theater (ShowtimeMetadata nhẹ, FOR SHARE / FOR UPDATE, Batch IN)"]
@@ -71,8 +68,8 @@ flowchart TB
 
         subgraph CacheLayer["Bộ nhớ đệm & Đồng bộ (cache/**, redis/**, cluster/**)"]
             L1["L1 Caffeine Cache (Movies, Layout ghế tĩnh, SeatMapPayloadCache)"]
-            EvBus["Spring Domain Events (BookingCreatedEvent, BookingCancelledEvent)"]
             PubSub["Redis Pub/Sub Cache Sync (Cluster Invalidation)"]
+            EvBus["Spring Domain Events (BookingCreatedEvent, BookingCancelledEvent)"]
         end
     end
 
@@ -87,19 +84,15 @@ flowchart TB
     Nginx --> Obs
     Obs --> Rate
     Rate --> Jwt
-
-    Jwt --> ID
-    Jwt --> MV
-    Jwt --> TH
-    Jwt --> BK
+    Jwt --> Modules
 
     MV --> L1
     TH --> L1
-    L1 -->|"Cache Miss / L2"| Redis
     BK -->|"Phát Event sau commit"| EvBus
-    EvBus -->|"Cập nhật cache ghế"| Redis
-    PubSub <-->|"Vô hiệu hóa L1 đa node"| Redis
 
+    L1 -->|"Cache Miss / L2"| Redis
+    PubSub <-->|"Vô hiệu hóa L1 đa node"| Redis
+    EvBus -->|"Cập nhật cache ghế"| Redis
     Rate --> Redis
     Jwt --> Redis
     ID --> Redis
