@@ -1,304 +1,193 @@
-# Báo cáo Phase 2 — Huy: Booking & Lock
+# BÁO CÁO CẢI TIẾN PHASE 2 — THÀNH VIÊN 1 (BOOKING & LOCK)
+*(Phiên bản trình bày theo 4 nhóm hướng cải tiến A → D — Số liệu đối chứng Baseline `21eec61ddf` vs Final `f631f00e5a` từ thẻ `TV1 - Số liệu đo`)*
 
-## Tối ưu xử lý đặt vé đồng thời
+---
 
-### 1. Vấn đề
-
-#### a. Lock Bottleneck – Nút thắt khóa đồng thời
-
-Trong hệ thống đặt vé, cần đảm bảo Admin không thể hủy suất chiếu trong khi khách hàng đang thực hiện giao dịch đặt vé cho suất chiếu đó.
-
-Để giải quyết vấn đề này, hệ thống ban đầu sử dụng Exclusive Lock (khóa độc quyền) trên dòng dữ liệu của suất chiếu.
-
-Khóa độc quyền chỉ cho phép một giao dịch giữ khóa tại một thời điểm. Các giao dịch khác muốn lấy khóa xung đột trên cùng dữ liệu đều phải chờ.
-
-Tuy nhiên, cơ chế này không chỉ ngăn Admin hủy suất chiếu mà còn vô tình ngăn các khách hàng khác thực hiện đặt vé.
-
-Trong hệ thống ban đầu, khách đặt ghế A1 giữ khóa độc quyền trên toàn bộ suất chiếu. Khách đặt B5, C8 và thao tác hủy suất chiếu đều phải chờ, dù các ghế không trùng nhau.
-
-Ví dụ, ba khách hàng cùng đặt các ghế A1, B5 và C8 trong một suất chiếu. Mặc dù các ghế hoàn toàn khác nhau, hệ thống vẫn phải xử lý lần lượt từng giao dịch.
-
-Điều này khiến quá trình đặt vé bị tuần tự hóa, làm tăng độ trễ và giảm khả năng phục vụ đồng thời của hệ thống.
-
-#### b. Transaction Overhead – Giao dịch Database kéo dài
-
-Transaction là tập hợp các thao tác được thực hiện như một đơn vị thống nhất. Nếu một thao tác thất bại, toàn bộ các thay đổi trong giao dịch có thể được hoàn tác để đảm bảo tính nhất quán của dữ liệu.
-
-Tuy nhiên, hệ thống ban đầu đưa toàn bộ quá trình xử lý đặt vé vào Transaction, bao gồm cả những thao tác không cần thực hiện trong giao dịch như kiểm tra định dạng đầu vào, kiểm tra trùng ID và chuẩn hóa dữ liệu.
-
-Điều này khiến kết nối Database bị giữ lâu hơn mức cần thiết, làm giảm khả năng tái sử dụng kết nối và tăng nguy cơ cạn kiệt Connection Pool khi tải cao.
-
-### 2. Giải pháp
-
-#### a. Shared Lock – Sử dụng khóa chia sẻ
-
-Shared Lock (khóa chia sẻ) là cơ chế cho phép nhiều giao dịch cùng giữ khóa trên một đối tượng mà không chặn lẫn nhau, nhưng vẫn ngăn các giao dịch yêu cầu khóa độc quyền trên đối tượng đó.
-
-Hệ thống thay đổi cơ chế khóa trên suất chiếu như sau:
-
-- Khách hàng đặt vé: sử dụng Shared Lock (FOR SHARE).
-
-- Admin hủy suất chiếu: tiếp tục sử dụng Exclusive Lock (FOR UPDATE).
-
-Sau khi chuyển sang khóa chia sẻ cho thao tác đặt vé, ba khách đặt A1, B5 và C8 có thể cùng xử lý; thao tác hủy suất chiếu vẫn phải chờ khóa độc quyền. Nhờ đó, các đơn đặt những ghế khác nhau không còn xếp hàng sau một đơn duy nhất.
-
-Nhờ đó, nhiều khách hàng có thể đồng thời đặt các ghế khác nhau trong cùng một suất chiếu, trong khi Admin vẫn phải chờ các giao dịch đặt vé hoàn thành trước khi thực hiện hủy suất chiếu.
-
-Lý do: Loại bỏ nút thắt khóa độc quyền trên toàn suất chiếu mà vẫn đảm bảo tính nhất quán giữa thao tác đặt vé và hủy suất chiếu. Việc chống đặt trùng ghế tiếp tục được kiểm soát riêng tại Database.
-
-#### b. Lean Transaction Boundary – Thu hẹp phạm vi giao dịch
-
-Lean Transaction Boundary là phương pháp chỉ đưa những thao tác thực sự cần đảm bảo tính nhất quán và tính nguyên tử vào bên trong Transaction.
-
-Hệ thống đưa các thao tác kiểm tra đầu vào, chuẩn hóa dữ liệu, tính mã băm và sắp xếp danh sách ghế ra ngoài Transaction.
-
-Trước tối ưu, giao dịch bắt đầu ngay từ bước kiểm tra đầu vào, chuẩn hóa dữ liệu và sắp xếp ghế, rồi mới khóa suất chiếu, kiểm tra ghế trống và ghi đơn. Sau tối ưu, ba bước chuẩn bị được thực hiện trước; giao dịch chỉ bao quanh phần khóa, kiểm tra và ghi dữ liệu nên thời gian giữ khóa ngắn hơn.
-
-Lý do: Rút ngắn thời gian giữ khóa và kết nối Database trong giao dịch chính, giúp Connection Pool phục vụ được nhiều request hơn.
-
-#### c. Lock Ordering – Ngăn chặn Deadlock
-
-Khi nhiều khách hàng được phép đặt vé đồng thời, Deadlock có thể xảy ra nếu các giao dịch cùng giữ tài nguyên mà giao dịch khác đang cần.
-
-Ví dụ, khách hàng 1 đặt ghế theo thứ tự A2 → A1, trong khi khách hàng 2 đặt theo thứ tự A1 → A2. Nếu mỗi giao dịch giữ được khóa đầu tiên rồi chờ khóa còn lại, cả hai sẽ rơi vào trạng thái chờ lẫn nhau.
-
-Hệ thống áp dụng Lock Ordering bằng cách sắp xếp ID ghế theo thứ tự tăng dần trước khi thực hiện giao dịch.
-
-Lý do: Ngăn hiện tượng chờ vòng tròn (Circular Wait) do các giao dịch lấy khóa ghế theo thứ tự ngược nhau.
-
-### 3. Kết quả
-
-| Mã | Chỉ số đo lường | Baseline | Final | Mức thay đổi | Mục tiêu | Đánh giá |
-|---|---|---:|---:|---|---|---|
-| B1.1 | Đơn đặt vé song song thành công (K2 50 POST/s) | 3,88 đơn/s | 50,02 đơn/s | Tăng 12,89 lần (+1.189,2%) | >= 45,00 đơn/s | Đạt |
-| B1.1 | Độ trễ đặt vé song song Booking p95 (K2) | 52.687,00 ms | 18,87 ms | Giảm 99,96% (nhanh hơn 2.792 lần) | <= 50,00 ms | Đạt |
-| B1.1 | Đỉnh vật lý đơn đặt vé song song (K2 Peak 201/s) | 8,42 đơn/s | 140,90 đơn/s | Tăng 16,73 lần (+1.573,4%) | >= 150,00 đơn/s | Cải thiện mạnh |
-| B1.1 | Đỉnh giữ chuẩn SLA đơn đặt vé (K2 Max SLA 201/s) | 0,00 đơn/s | 89,10 đơn/s | Tăng 89,10 đơn/s | >= 100,00 đơn/s | Cải thiện mạnh |
-| B1.2 | Mức chiếm dụng CPU PostgreSQL khi đặt vé (K2) | 9,53% | 5,73% | Giảm 39,9% | <= 15,00% | Đạt |
-| B1.2 | Mức chiếm dụng CPU tầng API khi đặt vé (K2) | 25,45% | 9,25% | Giảm 63,7% | <= 35,00% | Đạt |
-| B1.2 | Số vụ Deadlock PostgreSQL khi đặt chéo đa ghế (K3) | 0 vụ | 0 vụ | Giữ nguyên | = 0 vụ | Đạt |
-
-Ở kịch bản K2, thông lượng đặt vé tăng từ 3,88 lên 50,02 đơn mỗi giây; p95 giảm từ 52.687 xuống 18,87 ms. CPU PostgreSQL giảm từ 9,53% xuống 5,73%, CPU API giảm từ 25,45% xuống 9,25%; kiểm tra K3 không ghi nhận deadlock ở cả hai mốc. Đỉnh đặt vé tăng từ 8,42 lên 140,90 đơn mỗi giây và mức cao nhất còn giữ SLA tăng từ 0 lên 89,10 đơn mỗi giây.
-
-## Tối ưu truy vấn Database và bộ nhớ xử lý
+## A. Tối ưu khóa đồng thời và rút ngắn giao dịch đặt vé
 
 ### 1. Vấn đề
+#### a. Nút thắt khóa độc quyền trên toàn suất chiếu
+Trong hệ thống ban đầu, mỗi khi khách hàng đặt vé, server thực hiện lệnh khóa độc quyền (`SELECT ... FOR UPDATE`) lên dòng dữ liệu của suất chiếu đó trong bảng `showtimes` nhằm tránh xung đột với thao tác hủy suất chiếu của Admin.
 
-#### a. Query Overhead và Over-fetching – Truy vấn lặp và nạp dữ liệu dư thừa
+Khóa độc quyền có nghĩa là tại một thời điểm, chỉ có đúng một giao dịch được phép giữ khóa suất chiếu; tất cả các giao dịch khác đều phải đứng chờ. Điều này tạo ra một điểm nghẽn nghiêm trọng: khi hàng trăm khách hàng cùng vào đặt các ghế hoàn toàn khác nhau (ví dụ A1, B5, C10) trong cùng một suất chiếu "hot", hệ thống vẫn bị ép chạy tuần tự từng người một.
 
-Trong hệ thống đặt vé ban đầu, mỗi khi khách hàng lựa chọn nhiều ghế, ứng dụng thực hiện một truy vấn Database riêng biệt để kiểm tra trạng thái của từng ghế.
+Ở bài đo tải cố định **K2 (50 POST/s)** trên bản gốc (`21eec61ddf`), hệ thống chỉ chốt được **3,88 đơn/s** và độ trễ **p95 vọt lên 52.687,00 ms (> 52 giây)**.
 
-Ví dụ, khi khách hàng đặt 8 ghế, hệ thống phải thực hiện 8 truy vấn liên tiếp xuống PostgreSQL.
+#### b. Giao dịch kéo dài chiếm dụng kết nối Database
+Toàn bộ luồng tạo đơn đặt vé trước đây nằm trọn trong một khối `@Transactional`. Ngay khi vừa nhận request, ứng dụng đã mượn một kết nối từ Connection Pool và giữ chặt kết nối đó trong suốt lúc kiểm tra định dạng dữ liệu đầu vào, kiểm tra trùng ID ghế, nạp danh sách ghế và tính toán giá tiền. Điều này làm lãng phí CPU (API CPU lên tới **25,45%**, DB CPU **9,53%**) và nhanh chóng làm cạn kiệt Connection Pool khi tải tăng.
 
-Mỗi truy vấn đều phát sinh chi phí giao tiếp, thực thi SQL và chờ kết quả từ Database, làm kéo dài thời gian giao dịch đặt vé.
-
-Ngoài ra, hệ thống còn gặp vấn đề Over-fetching, tức là truy xuất nhiều dữ liệu hơn mức thực sự cần thiết.
-
-Với ví dụ một phòng chiếu có 200 ghế, khách chỉ đặt 8 ghế nhưng cách xử lý cũ vẫn nạp cả 200 ghế vào Java Heap. Như vậy có 192 ghế được đọc và giữ trong bộ nhớ dù không phục vụ yêu cầu này.
-
-Mỗi khi khách hàng đặt vé, ứng dụng tải toàn bộ danh sách từ 150–300 ghế vật lý của phòng chiếu lên Java Heap, mặc dù khách hàng chỉ lựa chọn từ 1–8 ghế.
-
-Điều này làm tăng lượng dữ liệu Database phải xử lý, tiêu tốn bộ nhớ Heap và tăng áp lực lên Garbage Collector.
-
-#### b. N+1 Query và thiếu phân trang trong lịch sử đặt vé
-
-N+1 Query là hiện tượng hệ thống thực hiện một truy vấn ban đầu để lấy danh sách dữ liệu, sau đó tiếp tục thực hiện N truy vấn bổ sung để lấy thông tin của từng phần tử trong danh sách.
-
-Trong hệ thống ban đầu, khi người dùng xem lịch sử đặt vé, ứng dụng tải toàn bộ danh sách đơn hàng, sau đó tiếp tục truy vấn thông tin ghế của từng đơn, mặc dù màn hình lịch sử tóm tắt không cần hiển thị thông tin này.
-
-Ví dụ, nếu người dùng có 2.000 đơn đặt vé, hệ thống có thể thực hiện tới 2.001 truy vấn SQL trong một request.
-
-Khi xem lịch sử gồm 2.000 đơn, cách cũ lấy danh sách đơn bằng một truy vấn rồi tiếp tục truy vấn ghế riêng cho từng đơn. Tổng cộng một lần xem lịch sử có thể phát sinh 2.001 truy vấn SQL.
-
-Bên cạnh đó, hệ thống chưa áp dụng phân trang, khiến toàn bộ lịch sử đặt vé được trả về trong một response JSON.
-
-Khi số lượng đơn hàng tăng cao, cả chi phí truy vấn Database, mức tiêu thụ bộ nhớ và dung lượng dữ liệu truyền tải đều tăng theo.
+#### c. Nguy cơ Deadlock khi đặt nhiều ghế song song
+Khi dỡ bỏ khóa độc quyền suất chiếu để nhiều khách đặt vé song song, một rủi ro mới xuất hiện: nếu Khách 1 gửi yêu cầu đặt `[Ghế A2, Ghế A1]` và Khách 2 đồng thời gửi `[Ghế A1, Ghế A2]`, hai giao dịch có thể giữ khóa index theo chiều ngược nhau và chờ nhau vô hạn, gây ra **Deadlock** trong PostgreSQL.
 
 ### 2. Giải pháp
+#### a. Chuyển sang Khóa chia sẻ (Shared Lock) cho luồng đặt vé
+Khóa chia sẻ (`PESSIMISTIC_READ` / `SELECT ... FOR SHARE`) cho phép nhiều giao dịch cùng đọc và giữ khóa một dòng dữ liệu cùng lúc mà không chặn lẫn nhau, nhưng vẫn ngăn cản mọi giao dịch muốn sửa đổi độc quyền dòng đó.
 
-#### a. Batch Query và Lightweight Metadata
+Hệ thống tách rõ 2 loại khóa trên bảng `showtimes`:
+- **Luồng khách đặt vé:** Sử dụng **Khóa chia sẻ (`FOR SHARE`)**. Hàng trăm khách đặt các ghế khác nhau trong cùng một suất chiếu được chạy song song 100%, không phải xếp hàng chờ nhau.
+- **Luồng Admin hủy suất chiếu:** Giữ nguyên **Khóa độc quyền (`FOR UPDATE`)**.
+- **Lý do:** Vừa phá vỡ hoàn toàn nút thắt đơn luồng, vừa giữ nguyên tính đúng đắn tuyệt đối — nếu có khách đang đặt vé thì Admin phải chờ đặt xong mới kiểm tra hủy được, và ngược lại nếu Admin đang hủy suất thì khách đặt vé phải chờ suất chuyển sang `CANCELLED` rồi bị từ chối.
 
-Batch Query là kỹ thuật xử lý nhiều đối tượng dữ liệu trong cùng một truy vấn, thay vì thực hiện từng truy vấn riêng biệt.
+![So sánh cơ chế khóa FOR UPDATE và FOR SHARE](images/fig1_lock_before_after.png)
 
-Hệ thống sử dụng mệnh đề IN để kiểm tra trạng thái của toàn bộ danh sách ghế khách hàng lựa chọn chỉ bằng một truy vấn Database.
+#### b. Thu hẹp ranh giới giao dịch (Lean Transaction Boundary)
+Thay vì bọc `@Transactional` cho cả hàm đặt vé, hệ thống sử dụng `TransactionOperations` để chỉ mở giao dịch Database ở phần cốt lõi nhất:
+- **Đưa ra ngoài giao dịch:** Kiểm tra hợp lệ đầu vào, chuẩn hóa `Idempotency-Key`, tính mã băm payload, sắp xếp ghế và nạp thông tin ghế vật lý.
+- **Giữ bên trong giao dịch:** Khóa chia sẻ suất chiếu → kiểm tra ghế trống → ghi bảng `bookings` và `booking_seats` → phát sự kiện đặt vé.
+- **Lý do:** Rút ngắn thời gian mỗi request giữ kết nối Database xuống mức tối thiểu, giúp cùng một Connection Pool phục vụ được nhiều request hơn gấp nhiều lần.
 
-Với đơn đặt 8 ghế, cách cũ kiểm tra từng ghế bằng 8 truy vấn SQL; cách mới dùng một truy vấn `IN` để kiểm tra cả 8 ghế. Số lượt gọi cơ sở dữ liệu cho bước này giảm từ 8 xuống 1.
+#### c. Sắp xếp danh sách ghế tăng dần để triệt tiêu Deadlock
+Trước khi kiểm tra ghế trống và chèn vào Database, hệ thống luôn sắp xếp danh sách `seatIds` theo thứ tự tăng dần cố định.
+- **Lý do:** Mọi giao dịch đặt nhiều ghế đan xen nhau đều tiếp cận khóa ghế theo đúng một thứ tự tuyến tính duy nhất (ví dụ luôn là `A1 → A2`), loại bỏ hoàn toàn khả năng xảy ra chu trình chờ Deadlock.
 
-Đồng thời, hệ thống sử dụng cấu trúc dữ liệu gọn nhẹ (Lightweight Metadata) để chỉ truy xuất những thông tin cần thiết của suất chiếu như mã suất chiếu, mã phòng, thời gian chiếu, giá vé và trạng thái.
+### 3. Kết quả đạt được
 
-Đối tượng `Showtime` cũ mang cả danh sách 200 ghế khi bước xử lý chỉ cần mã suất chiếu, mã phòng, giờ chiếu, giá vé và trạng thái. `ShowtimeMetadata` giữ đúng các trường cần thiết nên không tải danh sách ghế ở bước này.
+![Biểu đồ hiệu quả tối ưu khóa đồng thời và giao dịch — Nhóm A](images/fig2_chart_group_a_concurrency.png)
 
-Thay vì tải toàn bộ 150–300 ghế của phòng chiếu, hệ thống chỉ tải thông tin của những ghế khách hàng thực sự lựa chọn.
+| Chỉ số đo lường | Baseline (`21eec61ddf`) | Final (`f631f00e5a`) | Cải thiện | Đánh giá |
+|---|---:|---:|---|---|
+| Đơn đặt vé song song thành công (K2 — 50 POST/s) | 3,88 đơn/s | 50,02 đơn/s | +1.189,2% (12,89x) | Đạt Target (≥ 45,00) |
+| Độ trễ đặt vé song song Booking p95 (SLA < 50 ms) | 52.687,00 ms | 18,87 ms | -100,0% (nhanh 2.792,10x) | Đạt Target (≤ 50,00 ms) |
+| Mức chiếm dụng CPU PostgreSQL khi đặt vé (K2 DB CPU %) | 9,53% | 5,73% | -39,9% (nhẹ hơn 1,66x) | Đạt Target (≤ 15,00%) |
+| Mức chiếm dụng CPU tầng API khi đặt vé (K2 API CPU %) | 25,45% | 9,25% | -63,7% (nhẹ hơn 2,75x) | Đạt Target (≤ 35,00%) |
+| Số vụ Deadlock khi đặt chéo đa ghế ngược chiều (K3 Overlap) | 0 vụ | 0 vụ | Giữ nguyên | Đạt Target (= 0 vụ) |
+| Đỉnh vật lý Đơn đặt vé song song (Ô 7 — K2 Peak 201/s) | 8,42 đơn/s | 140,90 đơn/s | +1.573,4% (16,73x) | Đang cải thiện *(Target ≥ 150,00)* |
+| Đỉnh giữ chuẩn SLA Đơn đặt vé (Ô 7 — K2 Max SLA 201/s) | 0,00 đơn/s | 89,10 đơn/s | +89,1 đv | Đang cải thiện *(Target ≥ 100,00)* |
 
-Trong cùng ví dụ phòng có 200 ghế và khách đặt 8 ghế, bước kiểm tra trước tối ưu phải nạp 200 ghế; sau tối ưu chỉ xử lý 8 ghế được yêu cầu cùng thông tin suất chiếu cần thiết.
+---
 
-Lý do: Giảm số lần giao tiếp với Database, loại bỏ dữ liệu truy xuất dư thừa và giảm lượng bộ nhớ tạm thời được cấp phát trên Java Heap.
-
-#### b. DTO Projection – Chỉ truy xuất dữ liệu cần thiết
-
-DTO (Data Transfer Object) là đối tượng được sử dụng để truyền dữ liệu giữa các thành phần trong hệ thống.
-
-DTO Projection là kỹ thuật chỉ truy vấn những trường dữ liệu cần thiết và ánh xạ trực tiếp kết quả vào DTO, thay vì tải toàn bộ đối tượng cùng các dữ liệu liên quan.
-
-Trong API lịch sử đặt vé, màn hình tóm tắt chỉ cần hiển thị những thông tin như mã đơn hàng, thời gian đặt, tổng tiền và trạng thái.
-
-Do đó, hệ thống sử dụng DTO Projection để chỉ lấy các trường thông tin tóm tắt, không truy vấn thêm danh sách ghế của từng đơn hàng.
-
-Màn hình danh sách đơn chỉ cần mã đơn, thời gian đặt, tổng tiền và trạng thái. Cách cũ còn tải danh sách ghế và thông tin chi tiết; DTO projection trả về các trường gọn cho danh sách, còn chi tiết ghế chỉ được lấy khi người dùng mở một đơn cụ thể.
-
-Lý do: Loại bỏ các truy vấn N+1 phát sinh khi tải thông tin ghế, đồng thời giảm lượng dữ liệu cần xử lý và truyền tải.
-
-#### c. Pagination – Phân trang dữ liệu
-
-Pagination là kỹ thuật chia một tập dữ liệu lớn thành nhiều trang nhỏ, giúp hệ thống chỉ cần truy xuất một phần dữ liệu trong mỗi request.
-
-Hệ thống áp dụng phân trang cho API lịch sử đặt vé với kích thước mặc định 20 đơn hàng/trang và tối đa 100 đơn hàng/trang.
-
-Nếu một khách có 2.000 đơn, cách cũ trả cả 2.000 đơn trong một request. Sau khi phân trang, mỗi request chỉ lấy khoảng 20 đơn; phần lớn dữ liệu không cần xem ngay không còn được truyền và xử lý ở lần tải đầu.
-
-Ví dụ, đối với người dùng có 2.000 đơn hàng, hệ thống chỉ cần trả về 20 đơn trong lần truy cập đầu tiên. Khi người dùng chuyển sang trang tiếp theo, hệ thống mới truy xuất các đơn hàng tương ứng.
-
-Lý do: Giới hạn lượng dữ liệu xử lý trên mỗi request, giảm mức tiêu thụ bộ nhớ, dung lượng JSON và độ trễ phản hồi.
-
-#### d. Database Index – Tối ưu tìm kiếm dữ liệu
-
-Index (chỉ mục) là cấu trúc dữ liệu bổ sung trong Database, giúp hệ quản trị cơ sở dữ liệu tìm kiếm các bản ghi phù hợp mà không nhất thiết phải duyệt qua toàn bộ bảng.
-
-Hệ thống bổ sung Composite Index (chỉ mục kết hợp nhiều cột) và Partial Index (chỉ mục trên một phần dữ liệu) để tối ưu các truy vấn lọc theo trạng thái, suất chiếu và sắp xếp theo thời gian đặt vé.
-
-Chỉ mục ghép theo trạng thái và thời gian tạo cho phép cơ sở dữ liệu tìm các đơn `CONFIRMED` theo thứ tự mới nhất ngay trong chỉ mục, thay vì đọc nhiều bản ghi rồi sắp xếp bổ sung.
-
-Trong ví dụ 10 đơn hàng, chỉ 3 đơn đang `CONFIRMED`; các đơn còn lại đã hủy. Partial index chỉ lập chỉ mục cho 3 đơn còn hiệu lực, dù cơ sở dữ liệu vẫn lưu đủ cả 10 đơn để giữ lịch sử.
-
-Lý do: Giảm số lượng bản ghi PostgreSQL phải đọc và giảm chi phí tìm kiếm, lọc, sắp xếp khi lượng dữ liệu ngày càng lớn.
-
-### 3. Kết quả
-
-| Mã | Chỉ số đo lường | Baseline | Final | Mức thay đổi | Mục tiêu | Đánh giá |
-|---|---|---:|---:|---|---|---|
-| B2.1 | Số câu SQL kiểm tra ghế trống khi đặt 1 đơn 8 ghế | 8 queries | 1 query | Giảm 87,5% (giảm 8 lần) | <= 1 query | Đạt |
-| B2.1 | Hiệu suất phần cứng xử lý đặt vé (K2 req/CPU-s) | 2,77 req/CPU-s | 78,01 req/CPU-s | Tăng 28,16 lần (+2.716,2%) | >= 80,00 req/CPU-s | Cải thiện mạnh |
-| B2.2 | Số dòng PostgreSQL đọc trên mỗi đơn (K2 DB Rows/req) | 11.592,04 rows/req | 3.421,35 rows/req | Giảm 70,5% (giảm 3,39 lần) | <= 25,00 rows/req | Cải thiện mạnh |
-| B6.1 | Thông lượng kịch bản lịch sử và phòng chiếu (K4 RPS) | 10,37 req/s | 80,02 req/s | Tăng 7,72 lần (+671,6%) | >= 80,00 req/s | Đạt |
-| B6.1 | Độ trễ xem lịch sử user có 100 đơn (`tier100 p95`) | 6.074,24 ms | 3,98 ms | Giảm 99,93% (nhanh hơn 1.526 lần) | <= 15,00 ms | Đạt |
-| B6.1 | Độ trễ xem lịch sử user có 2.000 đơn (`tier2000 p95`) | 53.564,12 ms | 3,95 ms | Giảm 99,99% (nhanh hơn 13.561 lần) | <= 15,00 ms | Đạt |
-| B6.1 | Dung lượng JSON trả về khi xem lịch sử 2.000 đơn | 190.001 Bytes | 7.209 Bytes | Giảm 96,2% (nhỏ hơn 26,36 lần) | <= 5.000 Bytes | Cải thiện mạnh |
-| B6.1 | Số dòng PostgreSQL đọc trên mỗi request lịch sử (K4) | 14.899,59 rows/req | 17,77 rows/req | Giảm 99,88% (giảm 838 lần) | <= 25,00 rows/req | Đạt |
-| B6.1 | Đỉnh vật lý lịch sử và phòng chiếu (K4 Peak RPS) | 27,58 req/s | 874,70 req/s | Tăng 31,72 lần (+3.071,5%) | >= 150,00 req/s | Đạt |
-
-Sau tối ưu, bước kiểm tra 8 ghế giảm từ 8 còn 1 truy vấn; hiệu suất CPU đặt vé tăng từ 2,77 lên 78,01 req/CPU-s. Với lịch sử 2.000 đơn, p95 giảm từ 53.564,12 xuống 3,95 ms; số hàng cơ sở dữ liệu đọc trên mỗi request lịch sử giảm từ 14.899,59 xuống 17,77 và dung lượng JSON giảm từ 190.001 xuống 7.209 byte.
-
-Kết quả nổi bật: Độ trễ khi xem lịch sử của người dùng có 2.000 đơn hàng giảm từ hơn 53 giây xuống còn 3,95 ms. Dung lượng JSON giảm 96,2% và thông lượng cực đại của kịch bản K4 tăng 31,72 lần.
-
-## Bảo toàn dữ liệu và chịu lỗi mạng
+## B. Tối ưu truy vấn Database và bộ nhớ xử lý
 
 ### 1. Vấn đề
+#### a. Lỗi N+1 truy vấn khi kiểm tra ghế trống
+Trong luồng kiểm tra ghế trống trước khi đặt, mã nguồn ban đầu dùng vòng lặp `for` duyệt qua từng ghế và gọi truy vấn `EXISTS` riêng lẻ xuống PostgreSQL. Nếu một khách hàng đặt 8 ghế, hệ thống phải thực hiện **8 lần giao tiếp mạng liên tiếp** với Database ngay trong lúc đang giữ transaction, kéo dài thời gian xử lý và làm hiệu suất CPU chỉ đạt **2,77 req/CPU-s**.
 
-#### a. Data Consistency – Tính nhất quán khi tranh chấp ghế
+#### b. Nạp thừa và nạp lặp toàn bộ 150–300 ghế của phòng chiếu
+Mỗi khi đặt vé, hàm khóa suất chiếu luôn gọi kèm truy vấn tải toàn bộ 150–300 ghế vật lý của cả phòng chiếu lên bộ nhớ RAM (Heap), dù khách hàng chỉ chọn 1–8 ghế. Ngay dòng code sau đó, ứng dụng lại truy vấn bảng `seats` lần thứ hai để lấy thông tin của đúng 1–8 ghế đó. Hậu quả là trung bình mỗi đơn đặt vé khiến PostgreSQL phải đọc tới **11.592,04 dòng dữ liệu**, gây tốn I/O đĩa và tăng áp lực dọn rác (Garbage Collection) cho JVM.
 
-Khi nhiều khách hàng đồng thời đặt cùng một ghế, hệ thống cần đảm bảo chỉ có một khách hàng được phép đặt thành công.
-
-Khi khách yêu cầu bốn ghế A1, A2, A3 và A4 nhưng A3 đã có người đặt, hệ thống không thể tạo đơn chỉ chứa A1, A2 và A4. Toàn bộ đơn phải thất bại để tránh bán thiếu ghế hoặc để dữ liệu đơn và ghế không khớp.
-
-Đặc biệt, trong trường hợp đặt nhiều ghế, nếu một trong các ghế đã được người khác đặt, hệ thống phải hủy toàn bộ giao dịch thay vì chỉ đặt thành công một phần.
-
-Hệ thống cần duy trì tính nguyên tử của giao dịch ngay cả khi chuyển sang cơ chế đặt vé đồng thời.
-
-#### b. Hard Delete – Mất dữ liệu lịch sử khi hủy vé
-
-Hard Delete (xóa cứng) là thao tác xóa vĩnh viễn một bản ghi khỏi Database.
-
-Trong hệ thống ban đầu, khi khách hàng hủy vé, thông tin đơn hàng và dữ liệu liên quan bị xóa khỏi Database.
-
-Mặc dù cách này cho phép giải phóng ghế để khách hàng khác đặt lại, hệ thống không còn lưu giữ được thông tin lịch sử của giao dịch đã hủy.
-
-Điều này gây khó khăn cho quá trình thống kê, kiểm tra lịch sử giao dịch và đối soát dữ liệu của hệ thống.
-
-#### c. Duplicate Request – Nguy cơ tạo trùng đơn khi mạng gặp sự cố
-
-Trong các hệ thống giao tiếp qua mạng, Retry là cơ chế gửi lại request khi client không nhận được phản hồi hoặc gặp lỗi kết nối.
-
-Tuy nhiên, việc client không nhận được phản hồi không đồng nghĩa với việc server chưa xử lý request thành công.
-
-Ví dụ, khách hàng gửi yêu cầu đặt vé, server đã tạo đơn thành công nhưng kết nối mạng bị gián đoạn trước khi response được trả về.
-
-Nếu server đã tạo đơn thành công nhưng phản hồi bị mất trên mạng, client có thể gửi lại request. Khi không nhận diện lần gửi lại, hệ thống có nguy cơ tạo hai đơn hoặc báo trùng ghế cho chính yêu cầu vừa thành công.
-
-Khi client gửi lại request, hệ thống ban đầu không có cơ chế nhận diện đây là yêu cầu đã được xử lý trước đó.
-
-Điều này có thể dẫn đến việc tạo đơn hàng trùng lặp hoặc trả về lỗi ghế đã được đặt, mặc dù chính khách hàng đó đã đặt vé thành công.
+#### c. Lỗi N+1 và thiếu phân trang ở lịch sử đặt vé
+Khi người dùng gọi API xem lịch sử đặt vé, hệ thống tải toàn bộ danh sách đơn hàng không giới hạn số lượng, sau đó lặp qua từng đơn để truy vấn thêm danh sách ghế chi tiết — trong khi màn hình lịch sử tóm tắt không hề hiển thị ghế. Với người dùng có **2.000 đơn**, một request phát sinh tới **2.001 câu SQL**, độ trễ **p95 lên tới 53.564,12 ms (> 53 giây)**, dung lượng JSON phình to **190.001 Bytes (~190 KB)** và DB phải đọc **14.899,59 rows/req**.
 
 ### 2. Giải pháp
+#### a. Gom kiểm tra ghế trống về 1 câu truy vấn tập hợp (Batch Query `IN`)
+Thay thế vòng lặp `for` bằng một câu truy vấn JPQL duy nhất sử dụng mệnh đề `IN (:seatIds)` kết hợp điều kiện ghế chưa giải phóng (`releasedAt IS NULL`).
+- **Lý do:** Đưa số câu truy vấn kiểm tra ghế từ tuyến tính $O(N)$ về hằng số $O(1)$ — dù khách đặt 1 ghế hay 8 ghế cũng chỉ tốn đúng 1 lần gọi xuống PostgreSQL.
 
-#### a. Atomic Rollback – Đảm bảo tính nguyên tử của giao dịch
+#### b. Tách thông tin suất chiếu gọn nhẹ (`ShowtimeMetadata`)
+Tạo một cấu trúc dữ liệu nhẹ chỉ chứa thông tin lõi của suất chiếu (mã suất, mã phòng, giờ chiếu, giá gốc, trạng thái) mà không tải danh sách 150–300 ghế của phòng. Việc kiểm tra ghế có thuộc đúng phòng chiếu hay không được đối chiếu trực tiếp từ mã phòng (`auditoriumId`) có sẵn trên 1–8 ghế khách chọn.
+- **Lý do:** Cắt bỏ hoàn toàn truy vấn thừa tải hàng trăm ghế trong luồng đặt vé và hủy vé, giảm mạnh lượng bộ nhớ tạm cấp phát trên Heap.
 
-Atomicity (tính nguyên tử) là một trong bốn tính chất ACID của Transaction, đảm bảo toàn bộ các thao tác trong giao dịch phải cùng thành công hoặc cùng thất bại.
+#### c. Sử dụng DTO Projection, Phân trang (`Pageable`) và bổ sung Index (Migration `V11`)
+- **DTO Projection:** Truy vấn trực tiếp các trường tóm tắt (`BookingSummary`) từ bảng `bookings`, tuyệt đối không chạm vào bảng `booking_seats` khi hiển thị danh sách lịch sử.
+- **Phân trang chuẩn:** Giới hạn mặc định **20 đơn/trang** (tối đa **100 đơn/trang**), kết hợp `PageableExecutionUtils` để bỏ qua câu lệnh `COUNT` khi không cần thiết.
+- **Bổ sung Index (Migration `V11`):** Tạo Partial Index cho các đơn `CONFIRMED` theo suất chiếu và Composite Index `(created_at DESC, id DESC)`, `(status, created_at DESC, id DESC)` để PostgreSQL sử dụng Index Scan thay vì quét toàn bảng.
 
-Hệ thống duy trì việc tạo đơn hàng và ghi nhận toàn bộ danh sách ghế trong cùng một Transaction, đồng thời sử dụng ràng buộc tại Database làm cơ chế bảo vệ cuối cùng chống đặt trùng ghế.
+### 3. Kết quả đạt được
 
-Nếu một ghế bị trùng, toàn bộ giao dịch sẽ được Rollback.
+![Biểu đồ hiệu quả tối ưu truy vấn SQL và lịch sử đặt vé — Nhóm B](images/fig3_chart_group_b_query_history.png)
 
-Trong giao dịch đặt bốn ghế, A1 và A2 có thể đã được ghi tạm trước khi phát hiện A3 xung đột. Cơ chế rollback hủy cả đơn hàng lẫn các ghế ghi tạm; A4 chưa được ghi. Kết quả là cơ sở dữ liệu không giữ một đơn đặt dở.
+| Chỉ số đo lường | Baseline (`21eec61ddf`) | Final (`f631f00e5a`) | Cải thiện | Đánh giá |
+|---|---:|---:|---|---|
+| Số câu SQL kiểm tra ghế trống khi đặt 1 đơn 8 ghế (SQL/IT) | 8 queries | 1 query | -87,5% (giảm 8,00x) | Đạt Target (≤ 1 query) |
+| Hiệu suất phần cứng xử lý đặt vé (K2 req / CPU-sec) | 2,77 req/CPU-s | 78,01 req/CPU-s | +2.716,2% (28,16x) | Đang cải thiện *(Target ≥ 80,00)* |
+| Số dòng DB đọc trên mỗi đơn đặt vé (K2 DB Rows / req) | 11.592,04 rows/req | 3.421,35 rows/req | -70,5% (giảm 3,39x) | Đang cải thiện *(Target ≤ 25,00)* |
+| Thông lượng kịch bản Lịch sử & Phòng chiếu (K4 — 80 req/s) | 10,37 req/s | 80,02 req/s | +671,6% (7,72x) | Đạt Target (≥ 80,00) |
+| Độ trễ xem lịch sử user có 100 đơn (`tier100 p95`) | 6.074,24 ms | 3,98 ms | -99,9% (nhanh 1.526,19x) | Đạt Target (≤ 15,00 ms) |
+| Độ trễ xem lịch sử user có 2.000 đơn (`tier2000 p95`) | 53.564,12 ms | 3,95 ms | -100,0% (nhanh 13.560,54x) | Đạt Target (≤ 15,00 ms) |
+| Số dòng PostgreSQL đọc / request lịch sử (K4 DB Rows / req) | 14.899,59 rows/req | 17,77 rows/req | -99,9% (giảm 838,47x) | Đạt Target (≤ 25,00) |
+| Dung lượng JSON trả về khi xem lịch sử 2.000 đơn | 190.001 Bytes | 7.209 Bytes | -96,2% (nhỏ hơn 26,36x) | Đang cải thiện *(Target ≤ 5.000 B)* |
+| Đỉnh vật lý Lịch sử & Phòng chiếu (Ô 7 — K4 Peak RPS) | 27,58 req/s | 874,70 req/s | +3.071,5% (31,72x) | Đạt Target (≥ 150,00) |
 
-Lý do: Ngăn tình trạng đặt vé thành công một phần, đảm bảo tính nhất quán của dữ liệu khi nhiều khách hàng đồng thời tranh chấp ghế.
+---
 
-#### b. Soft Delete và Partial Unique Index
+## C. Bảo toàn dữ liệu, xử lý tranh chấp ghế và chịu lỗi mạng
 
-Soft Delete (xóa mềm) là kỹ thuật không xóa vĩnh viễn dữ liệu khỏi Database mà chỉ đánh dấu bản ghi đã bị hủy hoặc không còn hoạt động.
+### 1. Vấn đề
+#### a. Phản hồi sai mã lỗi khi nhiều người tranh cùng 1 ghế
+Khi nhiều người dùng bấm đặt cùng một ghế tại cùng một thời điểm (kịch bản **K3 Contention**), hệ thống ban đầu không bắt lỗi vi phạm ràng buộc duy nhất từ PostgreSQL nên làm văng lỗi **HTTP 500 Internal Server Error**, hoặc trả về **HTTP 400 dạng chuỗi văn bản thuần** thay vì JSON chuẩn. Kết quả đo ở Baseline có **0/975** phản hồi đúng chuẩn `409 SEAT_ALREADY_BOOKED` và **975 lỗi** sai hợp đồng.
 
-Khi khách hàng hủy vé, hệ thống chuyển trạng thái đơn hàng từ CONFIRMED sang CANCELLED, đồng thời ghi nhận thời điểm giải phóng ghế.
+#### b. Hủy vé xóa cứng làm mất lịch sử và thiếu kiểm soát quy tắc hủy
+Thao tác hủy vé cũ xóa vĩnh viễn dữ liệu khỏi Database (`DELETE`), làm mất sạch dấu vết giao dịch để thống kê, đối soát (**0 điểm bảo toàn lịch sử**). Đồng thời, hệ thống không kiểm tra quy tắc **chặn hủy vé sát giờ chiếu (< 30 phút)** và không khóa chống tranh chấp khi có **2 request bấm hủy cùng 1 vé đồng thời** (cả hai chỉ số đều đạt **0,0%** ở Baseline).
 
-Tuy nhiên, nếu bản ghi đặt ghế cũ vẫn tồn tại trong Database, hệ thống cần giải quyết một vấn đề mới: làm sao khách hàng khác có thể đặt lại ghế đó mà không vi phạm ràng buộc duy nhất?
+#### c. Rủi ro tạo đơn trùng hoặc báo lỗi oan khi mạng chập chờn
+Endpoint tạo booking chưa hỗ trợ `Idempotency-Key`. Nếu server đã tạo vé thành công nhưng mạng bị rớt đúng lúc trả kết quả về, việc client tự động gửi lại (Retry) sẽ dẫn tới lỗi xung đột ghế oan uổng hoặc tạo đơn trùng lặp (**0,0%** ở bài đo K5 Storm).
 
-Hệ thống sử dụng Partial Unique Index.
+### 2. Giải pháp
+#### a. Xử lý tranh chấp tại Database, chuẩn hóa HTTP 409 & Rollback nguyên tử
+- Đẩy chốt chặn chống bán trùng cuối cùng xuống Database và thực hiện `flush()` ngay trong tầng lưu trữ để bắt chính xác ngoại lệ vi phạm ràng buộc ghế, dịch thành `SeatAlreadyBookedException`.
+- Chuẩn hóa bộ xử lý ngoại lệ trả về JSON `ErrorResponse` thống nhất có kèm `requestId`: trả **HTTP 409 `SEAT_ALREADY_BOOKED`** khi trùng ghế, **HTTP 422 `BOOKING_CANNOT_BE_CANCELLED`** khi vi phạm quy tắc hủy.
+- Khi đặt nhóm 2–8 ghế, toàn bộ thao tác lưu đơn và các ghế nằm trong cùng 1 transaction: chỉ cần 1 ghế bị trùng, toàn bộ giao dịch tự động **rollback 100%**, không bao giờ xảy ra đặt thiếu ghế.
 
-Unique Index là cơ chế đảm bảo một giá trị hoặc một tổ hợp giá trị không được xuất hiện trùng lặp. Partial Unique Index chỉ áp dụng ràng buộc duy nhất đối với những bản ghi thỏa mãn một điều kiện nhất định.
+#### b. Chuyển hủy vé sang Xóa mềm (Soft Delete — Migration `V9`) & Partial Unique Index
+- Bổ sung các cột `booking_code`, `status` (`CONFIRMED`/`CANCELLED`), `cancelled_at` vào bảng `bookings` và `released_at` vào bảng `booking_seats`.
+- Thay thế ràng buộc duy nhất tĩnh cũ bằng **Partial Unique Index** trong PostgreSQL:
+  ```sql
+  CREATE UNIQUE INDEX uq_active_booking_seat
+      ON booking_seats (showtime_id, seat_id)
+      WHERE released_at IS NULL;
+  ```
+- **Lý do:** Partial Unique Index chỉ kiểm soát tính duy nhất trên các ghế đang thực sự được giữ (`released_at IS NULL`). Các bản ghi đã hủy vẫn được lưu vĩnh viễn làm lịch sử nhưng không chiếm chỗ trong Unique Index, giúp khách khác có thể đặt lại ghế vừa hủy ngay lập tức.
 
-Trong hệ thống đặt vé, ràng buộc này chỉ áp dụng đối với những ghế chưa được giải phóng (released_at IS NULL).
+#### c. Quy tắc chặn hủy < 30 phút & Khóa chống hủy kép đồng thời
+- Khi hủy vé, khóa bản ghi đơn vé bằng `PESSIMISTIC_WRITE` (`findByIdForUpdate`) để nếu 2 request cùng gửi lệnh hủy song song, request thứ hai sẽ thấy trạng thái đã là `CANCELLED` và lập tức nhận HTTP 422 thay vì giải phóng ghế 2 lần.
+- Kiểm tra thời gian hiện tại so với mốc `startsAt - 30 phút`: nếu còn dưới 30 phút trước giờ chiếu, từ chối hủy với HTTP 422.
 
-Nhờ đó, những đơn hàng đã hủy vẫn được lưu giữ trong Database để phục vụ thống kê và đối soát, nhưng không ngăn khách hàng khác đặt lại các ghế đã được giải phóng.
+![Vòng đời hủy vé Soft Delete và quy tắc chặn hủy trước 30 phút](images/fig4_soft_delete_timeline.png)
 
-Lý do: Vừa đảm bảo tính duy nhất của các ghế đang được đặt, vừa bảo toàn toàn bộ lịch sử giao dịch của hệ thống.
+#### d. Cơ chế chống trùng lặp `Idempotency-Key` (Migration `V10`) kết hợp `SHA-256`
+- Tạo bảng `booking_idempotency_keys` (TTL 24 giờ) ngay trong PostgreSQL để tham gia chung transaction ACID với `bookings` (đặt vé thất bại thì khóa claim cũng tự rollback).
+- Dùng `INSERT ... ON CONFLICT` để giành quyền xử lý nguyên tử kèm mã băm `SHA-256` của `(userId, showtimeId, sortedSeatIds)`:
+  - **Trùng key + trùng payload:** Trả lại đúng thông tin đơn vé đã tạo trước đó, không tạo thêm đơn mới.
+  - **Trùng key + khác payload (hoặc đơn gốc đang xử lý):** Trả về **HTTP 409 `IDEMPOTENCY_CONFLICT`**.
 
-#### c. Idempotency-Key – Chống tạo trùng đơn khi Retry
+### 3. Kết quả đạt được
 
-Idempotency (tính lũy đẳng) là tính chất đảm bảo việc thực hiện cùng một yêu cầu nhiều lần không tạo thêm tác động ngoài kết quả của lần thực hiện thành công ban đầu.
+![Biểu đồ hiệu quả bảo toàn dữ liệu, tranh chấp ghế và chịu lỗi — Nhóm C](images/fig5_chart_group_c_correctness.png)
 
-Hệ thống áp dụng Idempotency-Key bằng cách gắn một mã định danh duy nhất cho mỗi yêu cầu đặt vé.
+| Chỉ số đo lường | Baseline (`21eec61ddf`) | Final (`f631f00e5a`) | Cải thiện | Đánh giá |
+|---|---:|---:|---|---|
+| Phản hồi xung đột đúng chuẩn `409 SEAT_ALREADY_BOOKED` (K3) | 0 | 1.950 | +1.950 đv | Đạt Target (≥ 975) |
+| Phản hồi rơi vào mã lỗi cũ HTTP 400 text / 500 (K3) | 975 lỗi | 0 lỗi | -100,0% | Đạt Target (= 0) |
+| Tỷ lệ Rollback nguyên tử 15 cặp đặt chéo 4 ghế (K3 Overlap) | 100,0% | 100,0% | Giữ nguyên | Đạt Target (= 100,0%) |
+| Độ trễ xử lý va chạm tranh ghế K3 Booking p95 | 174,90 ms | 47,43 ms | -72,9% (nhanh 3,69x) | Đạt Target (≤ 100,00 ms) |
+| Bảo toàn lịch sử đơn hủy trong DB (`1 = Soft Delete`) | 0 | 1 | +1 đv | Đạt Target (= 1) |
+| Tỷ lệ khách khác đặt lại ghế thành công ngay sau khi hủy | 100,0% | 100,0% | Giữ nguyên | Đạt Target (= 100,0%) |
+| Tỷ lệ chặn hủy vé sát giờ chiếu < 30 phút (HTTP 422) | 0,0% | 100,0% | +100,0 đv | Đạt Target (= 100,0%) |
+| Tỷ lệ an toàn khi 2 request đua DELETE cùng 1 vé đồng thời | 0,0% | 100,0% | +100,0 đv | Đạt Target (= 100,0%) |
+| Tỷ lệ chỉ tạo đúng 1 đơn khi bắn 13 request trùng `Idempotency-Key` (K5) | 0,0% | 100,0% | +100,0 đv | Đạt Target (= 100,0%) |
 
-Khi client gặp lỗi mạng và gửi lại request, client tiếp tục sử dụng mã định danh của yêu cầu ban đầu.
+---
 
-Server lưu Idempotency-Key trong PostgreSQL cùng với thông tin đơn hàng và mã băm SHA-256 của nội dung yêu cầu, với thời hạn lưu trữ 24 giờ.
+## D. Chuẩn hóa giao tiếp API và tách phụ thuộc liên module
 
-Client gửi request với `Idempotency-Key: ABC123`; server tạo đơn BK001 và lưu khóa. Nếu phản hồi mất rồi client gửi lại cùng khóa, server trả lại BK001 đã tạo thay vì tạo thêm đơn. Hai request vì vậy chỉ tạo một đơn hàng.
+### 1. Vấn đề
+#### a. Lệch chuẩn định dạng phản hồi và thiếu chức năng quản trị theo SPEC
+API Booking ban đầu trả trực tiếp Object hoặc List trần, không đồng nhất với chuẩn Envelope `{ data, pagination/meta }` của các module khác trong hệ thống. Ngoài ra, hệ thống chưa có mã đặt vé thân thiện (`bookingCode`), chưa hỗ trợ đường dẫn `/api/v1/bookings/me`, chưa có API quản trị cho Admin xem và lọc toàn bộ đơn đặt vé, và tài liệu đặc tả `docs/booking_requirements.md` bị lệch so với mã nguồn thực tế.
 
-Khi nhận được request, hệ thống kiểm tra hai trường hợp chính:
+#### b. Thiếu cơ chế đồng bộ trạng thái ghế sang tầng bộ nhớ đệm (Cache)
+Khi tầng Read Path áp dụng bộ nhớ đệm Redis cho sơ đồ ghế trống, nếu module Booking đặt hoặc hủy vé mà không thông báo, dữ liệu trên Cache sẽ bị cũ (ghế đã đặt nhưng người khác xem vẫn thấy trống). Tuy nhiên, việc gọi trực tiếp mã nguồn Redis của module khác sẽ phá vỡ ranh giới kiến trúc Modular Monolith.
 
-- Nếu Idempotency-Key và nội dung yêu cầu trùng với giao dịch đã thành công, server trả lại thông tin đơn hàng đã tạo trước đó.
+### 2. Giải pháp
+#### a. Chuẩn hóa Envelope phản hồi, mã đặt vé và API Quản trị
+- Bọc toàn bộ phản hồi đơn lẻ vào `{ "data": ... }` và phản hồi danh sách vào `{ "data": [...], "pagination": {...}, "meta": {...} }`.
+- Sinh mã đặt vé độc nhất dạng `BK-<12 ký tự>` cho mọi đơn vé.
+- Mở bổ sung endpoint `GET /api/v1/bookings/me` và `GET /api/v1/admin/bookings` (cho phép Admin lọc linh hoạt theo `status`, `userId`, `showtimeId` kèm phân trang); mở rộng quyền cho Admin xem chi tiết hoặc hủy đơn đặt vé.
+- Cập nhật đồng bộ tài liệu `docs/booking_requirements.md` và `docs/theater_booking_contract.md`.
 
-- Nếu Idempotency-Key trùng nhưng nội dung yêu cầu khác nhau, server từ chối để tránh sử dụng cùng một mã định danh cho nhiều giao dịch khác nhau.
+#### b. Phát sự kiện nội bộ (Spring Domain Events) để tách phụ thuộc
+- Mỗi khi giao dịch đặt vé hoặc hủy vé thành công, `BookingService` phát ra sự kiện `BookingCreatedEvent` hoặc `BookingCancelledEvent` thông qua `ApplicationEventPublisher`.
+- **Lý do:** Tầng Cache (của Thành viên 2) chỉ cần lắng nghe 2 sự kiện này để tự động cập nhật/vô hiệu hóa cache ghế trống theo thời gian thực, giữ cho hai module hoàn toàn độc lập (Loose Coupling) và tuân thủ chặt chẽ quy tắc ArchUnit.
 
-Việc lưu Idempotency-Key và tạo đơn hàng được thực hiện trong cùng một Transaction. Nếu quá trình đặt vé thất bại, thao tác lưu key cũng được Rollback.
+![Kiến trúc tách phụ thuộc bằng Spring Domain Events](images/fig6_domain_events_arch.png)
 
-Lý do: Đảm bảo hệ thống không tạo trùng đơn khi client gửi lại request do lỗi mạng, đồng thời tránh tình trạng khách hàng đã đặt vé thành công nhưng lại nhận được thông báo lỗi.
+### 3. Kết quả tổng hợp trên tải hỗn hợp giờ cao điểm (Mixed Workload K6 — 350 req/s)
+Khi hợp nhất toàn bộ 4 nhóm cải tiến của Thành viên 1 cùng tầng Cache (TV2) và tầng Hạ tầng/Bảo mật/Cluster (TV3) ở **Lần đo 5 (`f631f00e5a`)**, hệ thống đạt **21/31 chỉ số Target** và ghi nhận bước nhảy vọt trên kịch bản tải hỗn hợp giờ cao điểm **K6**:
 
-### 3. Kết quả
-
-| Mã | Chỉ số đo lường | Baseline | Final | Mức thay đổi | Mục tiêu | Đánh giá |
-|---|---|---:|---:|---|---|---|
-| B3.1 | Số phản hồi xung đột đúng chuẩn `409 SEAT_ALREADY_BOOKED` | 0 | 1.950 | Tăng 1.950 | >= 975 | Đạt |
-| B3.1 | Số phản hồi rơi vào mã lỗi cũ (HTTP 400 text / 500) | 975 lỗi | 0 lỗi | Giảm 100,0% | = 0 | Đạt |
-| B3.2 | Tỷ lệ rollback nguyên tử 15 cặp đặt chéo 4 ghế giao nhau | 100,0% | 100,0% | Giữ nguyên | = 100,0% | Đạt |
-| B3.2 | Độ trễ xử lý va chạm tranh ghế (K3 Booking p95) | 174,90 ms | 47,43 ms | Giảm 72,9% (nhanh hơn 3,69 lần) | <= 100,00 ms | Đạt |
-| B4.1 | Bảo toàn lịch sử đơn hủy trong DB (1 = Soft Delete, 0 = Xóa cứng) | 0 | 1 | Đạt Soft Delete | = 1 | Đạt |
-| B4.1 | Tỷ lệ khách khác đặt lại ghế thành công sau khi hủy | 100,0% | 100,0% | Giữ nguyên | = 100,0% | Đạt |
-| B4.2 | Tỷ lệ chặn hủy vé sát giờ chiếu dưới 30 phút (HTTP 422) | 0,0% | 100,0% | Tăng 100,0% | = 100,0% | Đạt |
-| B4.2 | Tỷ lệ an toàn khi 2 request cùng gọi hủy 1 vé đồng thời | 0,0% | 100,0% | Tăng 100,0% | = 100,0% | Đạt |
-| B5.1 | Tỷ lệ chỉ tạo đúng 1 đơn khi gửi 13 request trùng `Idempotency-Key` | 0,0% | 100,0% | Tăng 100,0% | = 100,0% | Đạt |
-
-Kết quả nổi bật: Hệ thống duy trì tính nguyên tử khi đặt vé đồng thời, bảo toàn lịch sử giao dịch sau khi hủy và đạt tỷ lệ chống tạo trùng đơn 100% trong kịch bản kiểm thử Idempotency.
-
-Kiểm tra tranh chấp nhiều ghế cho kết quả rollback nguyên vẹn 100% ở cả hai mốc; sau khi hủy, ghế có thể đặt lại 100%. Với 13 request dùng cùng một idempotency key, tỷ lệ chỉ tạo một đơn tăng từ 0% lên 100%; p95 xử lý tranh chấp giảm từ 174,90 xuống 47,43 ms.
-
-Sau khi đặt hoặc hủy vé thành công, module Booking phát `BookingCreatedEvent` hoặc `BookingCancelledEvent`. Module Cache nhận sự kiện để cập nhật hoặc vô hiệu hóa dữ liệu ghế trống mà không cần gọi trực tiếp vào phần triển khai nội bộ của Booking.
-
+| Chỉ số đo lường (K6 — 350 req/s & Ô 7) | Baseline (`21eec61ddf`) | Final (`f631f00e5a`) | Cải thiện | Đánh giá |
+|---|---:|---:|---|---|
+| Tốc độ chốt đơn thành công giờ cao điểm (K6 201/s) | 4,62 đơn/s | 40,43 đơn/s | +775,1% (8,75x) | Đạt Target (≥ 35,00) |
+| Tổng thông lượng hệ thống giờ cao điểm (K6 RPS) | 31,25 req/s | 269,63 req/s | +762,8% (8,63x) | Đang cải thiện *(Target ≥ 350,00)* |
+| Độ trễ đặt vé trong tải hỗn hợp giờ cao điểm (K6 Book p95) | 14.216,52 ms | 399,22 ms | -97,2% (nhanh 35,61x) | Đang cải thiện *(Target ≤ 50,00 ms)* |
+| Đỉnh vật lý Đơn đặt vé giờ cao điểm (Ô 7 — K6 Peak 201/s) | 6,60 đơn/s | 34,00 đơn/s | +415,2% (5,15x) | Đang cải thiện *(Target ≥ 50,00)* |
+| Đỉnh vật lý Tổng thông lượng hỗn hợp (Ô 7 — K6 Peak RPS) | 49,58 req/s | 229,00 req/s | +361,9% (4,62x) | Đang cải thiện *(Target ≥ 350,00)* |
+| Đỉnh giữ chuẩn SLA Tổng thông lượng hỗn hợp (Ô 7 — K6 Max SLA RPS) | 0,00 req/s | 0,00 req/s | Giữ nguyên | Chưa đạt *(Target ≥ 250,00)* |
